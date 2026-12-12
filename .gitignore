@@ -1,0 +1,9 @@
+*.json
+spok_stress
+spok_gradcheck
+spok
+spok_native
+*.txt
+gradcheck
+*.bin
+/JanganPush

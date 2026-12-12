@@ -1,0 +1,208 @@
+<div class="waiting-overlay" id="waitingOverlay">
+  <h2>WAITING FOR TRAINING</h2>
+  <p>Jalankan <code style="color:var(--accent)">./spok_native</code> atau <code style="color:var(--accent)">./build.sh</code> untuk memulai training</p>
+  <div class="spinner"></div>
+</div>
+
+<div class="header">
+  <h1>SPOK TRAINING DASHBOARD v5.3</h1>
+  <div class="header-right">
+    <div class="global-zoom-controls">
+      <span>ALL CHARTS:</span>
+      <button class="global-zoom-btn" id="btnZoomInAll" title="Zoom In Semua">+</button>
+      <button class="global-zoom-btn" id="btnZoomOutAll" title="Zoom Out Semua">−</button>
+      <button class="zoom-btn" id="btnResetAll" title="Reset Semua Zoom">RESET ALL</button>
+    </div>
+    <div class="header-status">
+      <div class="connection-dot waiting" id="connDot"></div>
+      <span id="connText">Menunggu data...</span>
+    </div>
+  </div>
+  <div class="stop-banner" id="stopBanner">⚠ TRAINING DIHENTIKAN OLEH TARGET — best weights sudah diekspor</div>
+</div>
+
+<div class="dashboard">
+
+  <div class="status-panel">
+    <div class="status-indicator">
+      <div class="status-dot idle" id="statusDot"></div>
+      <div class="status-text">
+        <h2 id="statusLabel">IDLE</h2>
+        <p id="statusDesc">Menunggu training dimulai...</p>
+      </div>
+    </div>
+    <div class="metrics-row">
+      <div class="metric-item"><div class="value" id="mEpoch">-</div><div class="label">EPOCH</div></div>
+      <div class="metric-item"><div class="value" id="mAcc">-</div><div class="label">ACCURACY</div></div>
+      <div class="metric-item"><div class="value" id="mBest">-</div><div class="label">BEST</div></div>
+      <div class="metric-item"><div class="value" id="mLoss">-</div><div class="label">LOSS</div></div>
+      <div class="metric-item"><div class="value" id="mLR">-</div><div class="label">LEARN RATE</div></div>
+      <div class="metric-item"><div class="value" id="mDataSize">-</div><div class="label">DATA SIZE</div></div>
+      <div class="metric-item"><div class="value" id="mTime">-</div><div class="label">ELAPSED</div></div>
+    </div>
+  </div>
+
+  <div class="progress-container">
+    <div class="progress-header">
+      <span id="progLabel">Training Progress <span class="progress-status-badge neutral" id="progBadge">NEUTRAL</span></span>
+      <span id="progPct">0%</span>
+    </div>
+    <div class="progress-bar">
+      <div class="progress-fill" id="progFill" style="width: 0%; background: linear-gradient(90deg, #ff3232 0%, #ff3232 100%);"></div>
+      <div class="progress-marker" id="progMarker" style="left: 0%;"></div>
+    </div>
+  </div>
+
+  <!-- ACCURACY -->
+  <div class="chart-card" id="cardAcc">
+    <div class="chart-header">
+      <h3><span class="dot" style="background:#00ff88"></span>ACCURACY</h3>
+      <div class="zoom-controls">
+        <button class="zoom-btn best-toggle active" id="btnBestToggle" title="Tampilkan/sembunyikan Best">👁 BEST</button>
+        <button class="zoom-btn latest" data-chart="acc" data-action="latest">◎ LATEST</button>
+        <button class="zoom-btn" data-chart="acc" data-action="reset">RESET</button>
+      </div>
+    </div>
+    <div class="target-bar">
+      <label>TARGET:</label>
+      <input type="number" id="tgtAccVal" min="1" max="100" step="0.01" placeholder="95.00">
+      <span>%</span>
+      <button class="tgt-btn set" data-tgt="acc">SET</button>
+      <button class="tgt-btn cancel" data-tgt="acc">CANCEL</button>
+      <span class="tgt-status preview" id="tgtAccStatus">PREVIEW</span>
+      <span class="tgt-hint">gagang ◀ selalu aktif — SET kunci, geser lagi = ikut tanpa SET</span>
+    </div>
+    <div class="chart-container" id="containerAcc">
+      <div class="y-handle-wrap"><div class="y-handle" id="yHandleAcc" data-chart="acc"></div></div>
+      <canvas id="chartAcc"></canvas>
+    </div>
+  </div>
+
+  <!-- LOSS -->
+  <div class="chart-card" id="cardLoss">
+    <div class="chart-header">
+      <h3><span class="dot" style="background:#ff6666"></span>LOSS</h3>
+      <div class="zoom-controls">
+        <button class="zoom-btn latest" data-chart="loss" data-action="latest">◎ LATEST</button>
+        <button class="zoom-btn" data-chart="loss" data-action="reset">RESET</button>
+      </div>
+    </div>
+    <div class="target-bar">
+      <label>TARGET:</label>
+      <input type="number" id="tgtLossVal" min="0.00001" max="1" step="0.00001" placeholder="0.0010">
+      <button class="tgt-btn set" data-tgt="loss">SET</button>
+      <button class="tgt-btn cancel" data-tgt="loss">CANCEL</button>
+      <span class="tgt-status preview" id="tgtLossStatus">PREVIEW</span>
+      <span class="tgt-hint">range 0.00001 – 1.000</span>
+    </div>
+    <div class="chart-container" id="containerLoss">
+      <div class="y-handle-wrap"><div class="y-handle" id="yHandleLoss" data-chart="loss"></div></div>
+      <canvas id="chartLoss"></canvas>
+    </div>
+  </div>
+
+  <!-- CORRECT vs WRONG -->
+  <div class="chart-card" id="cardCW">
+    <div class="chart-header">
+      <h3><span class="dot" style="background:#00aaff"></span>CORRECT vs WRONG</h3>
+      <div class="zoom-controls">
+        <button class="zoom-btn latest" data-chart="cw" data-action="latest">◎ LATEST</button>
+        <button class="zoom-btn" data-chart="cw" data-action="reset">RESET</button>
+      </div>
+    </div>
+    <div class="target-bar">
+      <label>C:</label>
+      <input type="number" id="tgtCVal" min="0" step="1" placeholder="0">
+      <label>W:</label>
+      <input type="number" id="tgtWVal" min="0" step="1" placeholder="0">
+      <span class="tgt-hint" id="tgtCWMax">dari 0 tembakan</span>
+      <button class="tgt-btn set" data-tgt="cw">SET</button>
+      <button class="tgt-btn cancel" data-tgt="cw">CANCEL</button>
+      <span class="tgt-status preview" id="tgtCWStatus">PREVIEW</span>
+    </div>
+    <div class="chart-container" id="containerCW">
+      <div class="y-handle-wrap"><div class="y-handle" id="yHandleCW" data-chart="cw"></div></div>
+      <canvas id="chartCW"></canvas>
+    </div>
+  </div>
+
+  <!-- LEARNING RATE -->
+  <div class="chart-card" id="cardLR">
+    <div class="chart-header">
+      <h3><span class="dot" style="background:var(--accent)"></span>LEARNING RATE</h3>
+      <div class="zoom-controls">
+        <button class="zoom-btn latest" data-chart="lr" data-action="latest">◎ LATEST</button>
+        <button class="zoom-btn" data-chart="lr" data-action="reset">RESET</button>
+      </div>
+    </div>
+    <div class="chart-container" id="containerLR">
+      <canvas id="chartLR"></canvas>
+    </div>
+  </div>
+
+  <div class="log-panel">
+    <h3>📋 TRAINING LOG</h3>
+    <div class="log-container" id="logContainer">
+      <div class="log-entry"><span class="time">[--:--:--]</span> Dashboard siap. Menunggu data training...</div>
+    </div>
+  </div>
+
+</div>
+
+<!-- GEAR + SETTINGS -->
+<button class="gear-btn" id="gearBtn" title="Settings">⚙</button>
+<div class="settings-panel" id="settingsPanel">
+  <div class="set-title-main">⚙ DASHBOARD SETTINGS</div>
+
+  <div class="set-group">
+    <div class="set-title">BUNDLE SKIN GRAFIK <button class="help-btn" id="helpCandle" title="Pilih chart mana yang candlestick">?</button></div>
+    <label class="set-row"><input type="radio" name="skin" value="line" id="skinLine"> LINE (garis + titik)</label>
+    <label class="set-row"><input type="radio" name="skin" value="candle" id="skinCandle"> CANDLESTICK</label>
+    <div class="set-sub" id="candleSubPanel">
+      <div class="set-hint" style="margin-bottom:6px">Centang chart yang ingin pakai candlestick. Kosong = semua garis.</div>
+      <label class="set-row"><input type="checkbox" id="candleAcc"> ACCURACY</label>
+      <label class="set-row"><input type="checkbox" id="candleLoss"> LOSS</label>
+      <label class="set-row"><input type="checkbox" id="candleLR"> LEARNING RATE</label>
+    </div>
+    <div class="set-hint">Candle: O=epoch sebelumnya, C=epoch ini, H/L=rentang 3 epoch. Hijau=naik, merah=turun. Best ACC tetap garis dashed.</div>
+  </div>
+
+  <div class="set-group">
+    <div class="set-title">WARNA CANDLESTICK</div>
+    <label class="set-row color-row"><span>Candle NAIK</span><input type="color" id="colUp" value="#00ff88"></label>
+    <label class="set-row color-row"><span>Candle TURUN</span><input type="color" id="colDown" value="#ff3232"></label>
+    <label class="set-row color-row"><span>Best line (ACC)</span><input type="color" id="colBest" value="#ffaa00"></label>
+  </div>
+
+  <div class="set-group">
+    <div class="set-title">BUNDLE TEMA WEBSITE</div>
+    <label class="set-row"><input type="radio" name="theme" value="amber"><span class="swatch" style="color:#ffaa00;background:#ffaa00"></span> AMBER (default)</label>
+    <label class="set-row"><input type="radio" name="theme" value="purple"><span class="swatch" style="color:#c04dff;background:#c04dff"></span> UNGU NEON</label>
+    <label class="set-row"><input type="radio" name="theme" value="red"><span class="swatch" style="color:#ff2d55;background:#ff2d55"></span> MERAH NEON</label>
+    <label class="set-row"><input type="radio" name="theme" value="green"><span class="swatch" style="color:#00ff88;background:#00ff88"></span> HIJAU NEON</label>
+  </div>
+
+  <div class="set-group">
+    <div class="set-title">TITIK PADA GRAFIK GARIS</div>
+    <label class="set-row"><input type="checkbox" id="chkPoints" checked> Tampilkan titik-titik</label>
+    <div class="set-hint">Matikan = hanya garis. Titik muncul sementara saat auto-focus / LATEST / klik.</div>
+  </div>
+
+  <div class="set-group">
+    <div class="set-title">PAPAN INFORMASI TITIK</div>
+    <label class="set-row"><input type="checkbox" id="chkHideTooltip"> Sembunyikan papan informasi (tooltip)</label>
+    <div class="set-hint">ON = tooltip mati total (hover maupun klik titik). Auto-focus tetap menyorot kartu grafik, tetapi papan info hilang setelah urutan grafik terakhir — tidak tertinggal.</div>
+  </div>
+
+  <div class="set-group">
+    <div class="set-title">VIEW PADAT EPOCH</div>
+    <label class="set-row"><input type="checkbox" id="chkFocusTail"> Fokus ujung grafik (zoom ke titik terbaru)</label>
+    <div class="set-hint">ON = saat epoch banyak, tiap grafik otomatis membesar ke ~15 titik terakhir + ruang kosong di kanan (tempat gagang/target). OFF = tampil semua titik. Geser ke kanan selalu bisa; geser ke bawah hanya aktif setelah zoom-out melewati ukuran default.</div>
+  </div>
+
+  <div class="set-actions">
+    <button class="set-btn close" id="btnSetClose">CLOSE</button>
+    <button class="set-btn" id="btnSetApply">SET</button>
+  </div>
+</div>
+

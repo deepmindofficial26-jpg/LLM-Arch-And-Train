@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>XNOR Cortical Fiber v4.9</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#010000;color:#e0e0e0;font-family:'JetBrains Mono',Consolas,monospace;overflow:hidden;height:100vh;width:100vw}
+  #neuralCanvas{position:absolute;inset:0;width:100%;height:100%;z-index:1}
+  #ui-layer{position:absolute;inset:0;z-index:10;pointer-events:none;display:flex;flex-direction:column;justify-content:space-between;padding:15px}
+  .top-ui{display:flex;flex-direction:column;gap:10px}
+  .header{display:flex;justify-content:space-between;align-items:center;pointer-events:auto;background:rgba(10,5,0,.8);padding:10px 15px;border-radius:8px;border:1px solid rgba(255,150,0,.3);backdrop-filter:blur(10px);flex-wrap:wrap;gap:10px}
+  .header-left{display:flex;align-items:center;gap:15px;flex-wrap:wrap}
+  .header h1{font-size:13px;letter-spacing:2px;color:#ffaa00;text-shadow:0 0 10px #ffaa00}
+  .stats{display:flex;gap:10px;font-size:9px;color:#887766}
+  .stats b{color:#fff;text-shadow:0 0 5px #fff}
+  .header-btns{display:flex;gap:8px}
+  .controls{pointer-events:auto;display:flex;gap:8px}
+  .controls input{flex:1;padding:10px 12px;background:rgba(15,10,0,.9);border:1px solid #332211;border-radius:6px;color:#fff;font-family:inherit;font-size:12px;outline:none}
+  .controls button{padding:10px 15px;background:rgba(255,100,0,.2);color:#ffaa00;border:1px solid #ffaa00;border-radius:6px;cursor:pointer;font-weight:bold;font-size:11px;letter-spacing:1px;transition:.3s}
+  .controls button:hover{background:#ffaa00;color:#000;box-shadow:0 0 20px #ffaa00}
+  .controls button:disabled{border-color:#332211;color:#332211;background:transparent;box-shadow:none}
+  .zoom-controls{position:absolute;right:15px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:8px;pointer-events:auto;z-index:9999}
+  .zoom-btn{width:36px;height:36px;border-radius:50%;background:rgba(255,170,0,.15);border:1px solid #ffaa00;color:#ffaa00;font-size:18px;font-weight:bold;cursor:pointer;display:flex;align-items:center;justify-content:center}
+  #settings-panel{position:absolute;inset:0;background:rgba(0,0,0,.85);z-index:10000;display:none;align-items:center;justify-content:center;backdrop-filter:blur(5px);pointer-events:auto}
+  #settings-panel.show{display:flex}
+  .settings-box{background:#0a0500;border:1px solid #ffaa00;border-radius:10px;width:90%;max-width:400px;padding:20px;display:flex;flex-direction:column;gap:12px;box-shadow:0 0 30px rgba(255,170,0,.3);max-height:90vh;overflow-y:auto}
+  .settings-box h2{font-size:14px;color:#ffaa00;text-align:center;letter-spacing:2px;margin-bottom:5px}
+  .setting-row{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#ccc}
+  .setting-row input[type="range"]{flex:1;margin-left:15px;accent-color:#ffaa00}
+  .setting-row input[type="color"]{background:none;border:none;width:30px;height:30px;cursor:pointer}
+  .setting-row input[type="checkbox"]{accent-color:#ffaa00;width:16px;height:16px;cursor:pointer}
+  .settings-actions{display:flex;gap:10px;margin-top:10px}
+  .settings-actions button{flex:1;padding:10px;border-radius:6px;font-weight:bold;cursor:pointer;border:1px solid #ffaa00;background:rgba(255,170,0,.1);color:#ffaa00}
+  .settings-actions button:hover{background:#ffaa00;color:#000}
+  .settings-actions button.close-btn{border-color:#ff5555;color:#ff5555;background:rgba(255,85,85,.1)}
+  .settings-actions button.close-btn:hover{background:#ff5555;color:#000}
+  #analyzingInd{position:absolute;top:40%;left:50%;transform:translate(-50%,-50%);color:#ffcc00;font-size:13px;font-weight:bold;letter-spacing:2px;text-shadow:0 0 15px #ffcc00;opacity:0;transition:opacity .3s;pointer-events:none;background:rgba(0,0,0,.8);padding:8px 16px;border-radius:20px;border:1px solid rgba(255,200,0,.4);z-index:9998;white-space:nowrap}
+  #analyzingInd.active{opacity:1;animation:pulse .8s infinite}
+  @keyframes pulse{0%,100%{opacity:.5}50%{opacity:1}}
+  .bottom-ui{position:absolute;bottom:20px;left:0;width:100%;display:flex;justify-content:center;pointer-events:none;z-index:9999}
+  .verdict-panel{width:95%;max-width:500px;min-height:60px;background:rgba(10,5,0,.98);border:1px solid rgba(255,170,0,.5);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;box-shadow:0 0 50px rgba(255,170,0,.3);pointer-events:auto;opacity:0;transform:translateY(50px);transition:opacity .4s,transform .4s;visibility:hidden}
+  .verdict-panel.show{opacity:1;transform:translateY(0);visibility:visible}
+  .vrow{display:flex;align-items:center;gap:8px;font-size:11px}
+  .vrow .word{flex:0 0 90px;font-weight:bold;color:#fff}
+  .vrow .bar{flex:1;height:3px;background:rgba(255,255,255,.1);border-radius:2px;overflow:hidden}
+  .vrow .bar>div{height:100%;width:0;background:#ffaa00;transition:width .5s}
+  .vrow.gen .word{color:#00ff88}
+  .vrow.gen .bar>div{background:#00ff88}
+  .role-badge{flex:0 0 auto;padding:2px 6px;border-radius:3px;font-size:9px;font-weight:bold;letter-spacing:.5px;text-align:center;min-width:22px;border:1px solid currentColor;opacity:.9}
+  .role-S{color:#00ffff;border-color:#00ffff55;background:rgba(0,255,255,.08)}
+  .role-P{color:#ffff00;border-color:#ffff0055;background:rgba(255,255,0,.08)}
+  .role-O{color:#ff66ff;border-color:#ff66ff55;background:rgba(255,102,255,.08)}
+  .role-K{color:#66ff66;border-color:#66ff6655;background:rgba(102,255,102,.08)}
+  .role-EOS{color:#888;border-color:#88888855;background:rgba(136,136,136,.08)}
+  .role-EXT{color:#ffaa00;border-color:#ffaa0055;background:rgba(255,170,0,.08)}
+  .next-word-box{margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,170,0,.3);text-align:center;font-size:14px;font-weight:bold;color:#fff;text-shadow:0 0 10px #ffaa00}
+  .next-word-box span{color:#ffaa00;font-size:18px}
+  .verification-box{margin-top:8px;padding:10px;border-radius:6px;border:2px solid rgba(255,170,0,.4);background:rgba(20,10,0,.95);text-align:center}
+  .verification-status{font-size:16px;font-weight:bold;letter-spacing:2px;margin-bottom:6px}
+  .verification-status.valid{color:#00ff88;text-shadow:0 0 10px #00ff88}
+  .verification-status.invalid{color:#ff5555;text-shadow:0 0 10px #ff5555}
+  .verification-details{display:flex;justify-content:space-around;gap:10px;font-size:9px}
+  .verification-details span{display:flex;flex-direction:column;align-items:center}
+  .verification-details b{font-size:12px;margin-top:2px}
+  #loading{position:fixed;inset:0;background:#010000;z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;transition:opacity .5s}
+  #loading.hide{opacity:0;pointer-events:none}
+  #loading h2{color:#ffaa00;font-size:14px;letter-spacing:4px;text-shadow:0 0 10px #ffaa00}
+  #loading .bar{width:200px;height:3px;background:#332211;border-radius:2px;overflow:hidden}
+  #loading .bar>div{height:100%;background:#ffaa00;width:0;transition:width .1s;box-shadow:0 0 10px #ffaa00}
+  .icon-btn{padding:8px 12px;background:rgba(255,100,0,.2);color:#ffaa00;border:1px solid #ffaa00;border-radius:6px;cursor:pointer;font-weight:bold;font-size:10px;letter-spacing:1px;transition:.3s}
+  .icon-btn:hover{background:#ffaa00;color:#000}
+  .icon-btn.active{background:#00ff88;color:#000;border-color:#00ff88}
+</style>
+</head>
+<body>
+<div id="loading"><h2>LOADING NEURAL ENGINE v4.9</h2><div class="bar"><div id="loadBar"></div></div><div style="font-size:11px;color:#887766" id="loadMsg">Initializing...</div></div>
+<canvas id="neuralCanvas"></canvas>
+<div id="ui-layer">
+  <div class="top-ui">
+    <div class="header">
+      <div class="header-left">
+        <h1>XNOR CORTICAL FIBER v4.9</h1>
+        <div class="stats"><span>SYNAPSES: <b id="stNodes">--</b></span><span>LATENCY: <b id="stLat">--</b></span><span>ACC: <b id="stAcc">--</b></span></div>
+      </div>
+      <div class="header-btns">
+        <button class="icon-btn" id="btnSettings">⚙️ SETTINGS</button>
+        <button class="icon-btn" id="btnHideViz">HIDE BRAIN</button>
+      </div>
+    </div>
+    <div class="controls">
+      <input id="input" placeholder="Ketik SPOK..." disabled>
+      <button id="btnRun" disabled>ANALYZE</button>
+      <button id="btnGen" disabled style="border-color:#00ff88;color:#00ff88;background:rgba(0,255,136,.1)" title="Susun paragraf panjang terstruktur (Shift+Enter)">GENERATE</button>
+      <button id="btnStream" disabled style="border-color:#ff3dd4;color:#ff3dd4;background:rgba(255,61,212,.1)">STREAM</button>
+    </div>
+  </div>
+  <div id="analyzingInd">SYNAPTIC FIRING...</div>
+</div>
+
+<div id="settings-panel">
+  <div class="settings-box">
+    <h2>NEURAL CONFIG</h2>
+    <div class="setting-row">
+      <label>Node Count (Cortex): <span id="lblNodes">10,000</span></label>
+      <input type="range" id="setNodes" min="1000" max="30000" step="1000" value="10000">
+    </div>
+    <div class="setting-row">
+      <label>Stem Bend: <span id="lblStemBend">80</span></label>
+      <input type="range" id="setStemBend" min="0" max="200" step="10" value="80">
+    </div>
+    <div class="setting-row">
+      <label>Ring Radius: <span id="lblRingRad">25</span></label>
+      <input type="range" id="setRingRad" min="10" max="60" step="2" value="25">
+    </div>
+    <div class="setting-row">
+      <label>Ring Height: <span id="lblRingH">0.2</span></label>
+      <input type="range" id="setRingH" min="0.05" max="1.0" step="0.05" value="0.2">
+    </div>
+    <div class="setting-row">
+      <label>Nerve Length: <span id="lblNerveLen">35</span></label>
+      <input type="range" id="setNerveLen" min="10" max="100" step="5" value="35">
+    </div>
+    <div class="setting-row">
+      <label>Nerve Density: <span id="lblNerveDen">20</span></label>
+      <input type="range" id="setNerveDen" min="1" max="50" step="1" value="20">
+    </div>
+    <div class="setting-row">
+      <label>Show All Edges (Dense)</label>
+      <input type="checkbox" id="setEdges">
+    </div>
+    <div class="setting-row">
+      <label>Layer 0 (Input)</label>
+      <input type="color" id="colL0" value="#00ffff">
+    </div>
+    <div class="setting-row">
+      <label>Layer 1</label>
+      <input type="color" id="colL1" value="#00aaff">
+    </div>
+    <div class="setting-row">
+      <label>Layer 2</label>
+      <input type="color" id="colL2" value="#ffff00">
+    </div>
+    <div class="setting-row">
+      <label>Layer 3 & 4</label>
+      <input type="color" id="colL3" value="#ffaa00">
+    </div>
+    <div class="setting-row">
+      <label>Brainstem & Nerves</label>
+      <input type="color" id="colStem" value="#c89664">
+    </div>
+    <div class="settings-actions">
+      <button class="close-btn" id="btnCloseSettings">CLOSE</button>
+      <button id="btnApplySettings">REBUILD</button>
+    </div>
+  </div>
+</div>
+
+<div class="bottom-ui"><div class="verdict-panel" id="verdictPanel"></div></div>
+<div class="zoom-controls">
+  <button class="zoom-btn" id="btnZoomIn">+</button>
+  <button class="zoom-btn" id="btnZoomOut">-</button>
+</div>
+
+<script src="spok.js"></script>
+<script>
+let MAXLEN, NCLASSES, HIDDEN, NLAYERS, DIM = 64;
+let ptrIds, ptrActs, ptrNextWord, ptrGen, ptrRoles;
+let GEN_MAX = 48, EOS_ID = -1;
+let streamActive = false, vocabCache = null, analyzeLock = false, hideVisualization = false;
+
+window.SPK_SETTINGS = {
+  nodeCount: 10000, stemBend: 80, ringRadius: 25, ringHeight: 0.2,
+  nerveLength: 35, nerveDensity: 20, showAllEdges: false,
+  colors: { L0:'#00ffff', L1:'#00aaff', L2:'#ffff00', L3:'#ffaa00', stem:'#c89664' }
+};
+
+function roleLabel(r) {
+  if (r === 0) return { txt: 'EOS', cls: 'role-EOS' };
+  const labels = ['S','P','O','K'];
+  if (r >= 1 && r <= labels.length) return { txt: labels[r-1], cls: 'role-' + labels[r-1] };
+  return { txt: 'X' + r, cls: 'role-EXT' };
+}
+
+async function fetchBinary(url){ const r = await fetch(url); if(!r.ok) throw new Error('fetch '+url); return new Uint8Array(await r.arrayBuffer()); }
+async function fetchText(url){ try{ const r = await fetch(url); if(!r.ok) return null; return await r.text(); }catch(e){ return null; } }
+
+createSpokModule().then(async (Module) => {
+  const setP = (p,m)=>{ document.getElementById('loadBar').style.width=(p*100)+'%'; if(m) document.getElementById('loadMsg').textContent=m; };
+  try {
+    setP(0.1,'Init XNOR gates...');
+    Module.ccall('spok_init',null,[],[]);
+    MAXLEN   = Module.ccall('spok_maxlen','number',[],[]);
+    NCLASSES = Module.ccall('spok_nclasses','number',[],[]);
+    HIDDEN   = Module.ccall('spok_hidden','number',[],[]);
+    NLAYERS  = Module.ccall('spok_nlayers','number',[],[]);
+    EOS_ID   = Module.ccall('spok_eos_id','number',[],[]);
+    ptrIds = Module._malloc(MAXLEN*4);
+    ptrActs = Module._malloc(HIDDEN*4);
+    ptrNextWord = Module._malloc(4);
+    ptrGen = Module._malloc(GEN_MAX*4);
+    ptrRoles = Module._malloc(MAXLEN*4);
+
+    setP(0.3,'Loading vocab (folder dataset)...');
+    const vjson = await fetchText('vocab.json');
+    if (vjson) {
+      const vl = Module.lengthBytesUTF8(vjson), vp = Module._malloc(vl+1);
+      Module.stringToUTF8(vjson, vp, vl+1);
+      const vr = Module.ccall('spok_load_vocab_from_memory','number',['number','number'],[vp, vl]);
+      Module._free(vp);
+      if (vr !== 0) console.warn('vocab load failed (code '+vr+'), pakai vocab canonical');
+    }
+
+    setP(0.45,'Loading dataset...');
+    let dsSize = 0;
+    const dtext = await fetchText('dataset.txt');
+    if (dtext && dtext.trim()) {
+      const dl = Module.lengthBytesUTF8(dtext), dp = Module._malloc(dl+1);
+      Module.stringToUTF8(dtext, dp, dl+1);
+      dsSize = Module.ccall('spok_load_dataset_from_memory','number',['number','number'],[dp, dl]);
+      Module._free(dp);
+      if (dsSize < 0) console.warn('dataset load failed (code '+dsSize+')');
+    }
+
+    setP(0.65,'Loading pre-trained weights...');
+    const bin = await fetchBinary('spok_weights.bin');
+    const bp = Module._malloc(bin.length);
+    Module.HEAPU8.set(bin, bp);
+    const ret = Module.ccall('spok_load_weights_from_memory','number',['number','number'],[bp, bin.length]);
+    Module._free(bp);
+    if (ret !== 0) throw new Error('Weight import failed (code '+ret+'). Jalankan ./build.sh dulu.');
+
+    setP(0.85,'Evaluating...');
+    const acc = Module.ccall('spok_evaluate','number',[],[]);
+    document.getElementById('stAcc').textContent = (acc*100).toFixed(1)+'%';
+
+    setP(1.0, dsSize > 0 ? ('Ready. '+dsSize+' paragraf dataset') : 'Ready. (fallback corpus)');
+    await new Promise(r=>setTimeout(r,300));
+    document.getElementById('loading').classList.add('hide');
+    window.SPOK = { Module, MAXLEN, NCLASSES, HIDDEN, NLAYERS, acc, EOS_ID, GEN_MAX, dsSize };
+    document.getElementById('input').disabled=false;
+    document.getElementById('btnRun').disabled=false;
+    document.getElementById('btnGen').disabled=false;
+    document.getElementById('btnStream').disabled=false;
+    initGraph();
+    requestAnimationFrame(loop);
+    document.getElementById('input').value = "teknologi adalah";
+  } catch(e){ console.error(e); document.getElementById('loadMsg').textContent='Error: '+e.message; }
+});
+
+const canvas=document.getElementById('neuralCanvas'), ctx=canvas.getContext('2d');
+let W,H,time=0, cam={x:0,y:0,z:0,zoom:.9}, tcam={x:0,y:0,z:0,zoom:.9}, nodes=[],edges=[],parts=[];
+let stemRings=[], stemCore=[], stemFlares=[];
+
+function resize(){W=canvas.width=innerWidth*devicePixelRatio;H=canvas.height=innerHeight*devicePixelRatio}
+addEventListener('resize',resize);
+
+function initGraph(){
+  resize(); nodes=[];edges=[];stemRings=[];stemCore=[];stemFlares=[];
+  const S = window.SPK_SETTINGS;
+  
+  function getBrainDensity(x, y, z) {
+    let nx = x/100, ny = y/100, nz = z/100;
+    let left = Math.pow((nx+0.35)/0.55,2) + Math.pow((ny-0.05)/0.6,2) + Math.pow(nz/0.85,2);
+    let right = Math.pow((nx-0.35)/0.55,2) + Math.pow((ny-0.05)/0.6,2) + Math.pow(nz/0.85,2);
+    let fold = Math.sin(nx*25)*Math.cos(ny*25)*Math.sin(nz*25)*0.08;
+    let mainBrain = Math.min(left, right) + fold;
+    let cerebellum = Math.pow(nx/0.6,2) + Math.pow((ny+0.55)/0.3,2) + Math.pow((nz+0.5)/0.45,2);
+    let brainstem = Math.pow(nx/0.15,2) + Math.pow((ny+0.8)/0.4,2) + Math.pow((nz+0.1)/0.15,2);
+    return Math.min(mainBrain, cerebellum, brainstem);
+  }
+
+  for(let i=0; i<S.nodeCount; i++){
+    let x=(Math.random()-0.5)*240, y=(Math.random()-0.5)*220, z=(Math.random()-0.5)*260;
+    let d=getBrainDensity(x,y,z);
+    if(d>0.65 && d<1.05){
+      if(Math.abs(x)<10 && y>-70 && y<70) continue;
+      let nx=x+(Math.random()-0.5)*5, ny=y+(Math.random()-0.5)*5, nz=z+(Math.random()-0.5)*5;
+      let L=ny>30?0:ny>-10?1:ny>-50?2:ny>-80?3:4;
+      nodes.push({x:nx,y:ny,z:nz,layer:L,act:-1});
+    }
+  }
+
+  const stemSegments=45, nodesPerRing=16, nerveLen=S.nerveLength, nerveDensity=S.nerveDensity;
+  const stemBend=S.stemBend, ringRad=S.ringRadius, ringH=S.ringHeight;
+
+  for(let s=0; s<=stemSegments; s++){
+    let t=s/stemSegments, cy=-95-t*170, cz=-20-Math.sin(t*Math.PI)*stemBend, cx=Math.sin(t*Math.PI)*15;
+    let rad=ringRad*(1-t*0.3), currentRing=[], centerNode={x:cx,y:cy,z:cz,layer:-1,act:-1};
+    nodes.push(centerNode); stemCore.push(centerNode);
+    for(let r=0; r<nodesPerRing; r++){
+      let ang=(r/nodesPerRing)*Math.PI*2;
+      let px=cx+Math.cos(ang)*rad, py=cy+Math.sin(ang)*rad*ringH, pz=cz+Math.sin(ang)*rad;
+      let node={x:px,y:py,z:pz,layer:-1,act:-1};
+      nodes.push(node); currentRing.push(node);
+      edges.push({a:centerNode,b:node,on:false});
+    }
+    stemRings.push(currentRing);
+    let spawnNerve=(s%Math.max(1,Math.floor(stemSegments/nerveDensity)))===0;
+    if(spawnNerve){
+      let numRoots=8;
+      for(let n=0; n<numRoots; n++){
+        let root=currentRing[Math.floor(Math.random()*nodesPerRing)];
+        let ang=(n/numRoots)*Math.PI*2+Math.random()*0.5, nLen=nerveLen*(0.5+Math.random()*0.8);
+        let nx=root.x+Math.cos(ang)*nLen, ny=root.y-nLen*0.8-Math.random()*20, nz=root.z+Math.sin(ang)*nLen;
+        let tip={x:nx,y:ny,z:nz,layer:-1,act:-1};
+        nodes.push(tip); edges.push({a:root,b:tip,on:false});
+      }
+    }
+  }
+
+  for(let i=0; i<stemRings.length-1; i++){
+    let r1=stemRings[i], r2=stemRings[i+1];
+    for(let j=0; j<nodesPerRing; j++) edges.push({a:r1[j],b:r2[j],on:false});
+  }
+
+  let topCenter=stemCore[0];
+  for(let i=0; i<16; i++){
+    let ang=(i/16)*Math.PI*2, dist=ringRad*1.1;
+    let fx=topCenter.x+Math.cos(ang)*dist, fy=topCenter.y+30+Math.random()*15, fz=topCenter.z+Math.sin(ang)*dist;
+    let tip={x:fx,y:fy,z:fz,layer:-1,act:-1};
+    nodes.push(tip); stemFlares.push({a:topCenter,b:tip});
+    edges.push({a:topCenter,b:tip,on:false});
+  }
+
+  const totalNodes=nodes.length;
+  if(S.showAllEdges){
+    for(let i=0; i<totalNodes; i++){
+      let a=nodes[i]; if(a.layer===-1) continue;
+      let connections=0, attempts=0;
+      while(connections<6 && attempts<30){
+        let b=nodes[Math.floor(Math.random()*totalNodes)];
+        attempts++;
+        if(a===b || b.layer===-1) continue;
+        let dist=Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+        if(a.layer===b.layer && dist<40){edges.push({a,b,on:false}); connections++;}
+        else if(a.layer!==b.layer && dist<60){edges.push({a,b,on:false}); connections++;}
+      }
+    }
+  } else {
+    const maxEdges=Math.min(60000,totalNodes*4);
+    for(let i=0; i<maxEdges; i++){
+      const a=nodes[Math.floor(Math.random()*totalNodes)], b=nodes[Math.floor(Math.random()*totalNodes)];
+      if(a===b || a.layer===-1 || b.layer===-1) continue;
+      let dist=Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+      if(dist<24) edges.push({a,b,on:false});
+    }
+  }
+  document.getElementById('stNodes').textContent=(edges.length/1000).toFixed(1)+'K';
+}
+
+function proj(x,y,z){
+  const ay=time*.0002;
+  let rx=x*Math.cos(ay)-z*Math.sin(ay), rz=x*Math.sin(ay)+z*Math.cos(ay);
+  const cx=rx-cam.x, cy=y-cam.y, cz=rz-cam.z;
+  const fov=800, s=(fov/(fov+cz+1000))*cam.zoom;
+  return {x:W/2+cx*s, y:H/2-cy*s, s};
+}
+
+function loop(){
+  time=performance.now();
+  if(hideVisualization){requestAnimationFrame(loop);return}
+  cam.x+=(tcam.x-cam.x)*.08;cam.y+=(tcam.y-cam.y)*.08;cam.z+=(tcam.z-cam.z)*.08;cam.zoom+=(tcam.zoom-cam.zoom)*.08;
+  ctx.fillStyle='rgba(1,0,0,.4)';ctx.fillRect(0,0,W,H);ctx.globalCompositeOperation='lighter';
+  const C=window.SPK_SETTINGS.colors;
+
+  edges.forEach(e=>{
+    const p1=proj(e.a.x,e.a.y,e.a.z),p2=proj(e.b.x,e.b.y,e.b.z);
+    let color='rgba(0,0,0,0)', lw=.6;
+    if(e.on){color='rgba(255,255,100,0.9)'; lw=2;}
+    else{
+      if(e.a.layer===-1) color=C.stem+'15';
+      else if(e.a.layer===0) color=C.L0+'40';
+      else if(e.a.layer===1) color=C.L1+'35';
+      else color=C.L2+'30';
+    }
+    ctx.strokeStyle=color;ctx.lineWidth=lw*p1.s;
+    ctx.beginPath();ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);ctx.stroke();
+  });
+
+  if(stemCore.length>1){
+    ctx.beginPath();
+    let p0=proj(stemCore[0].x,stemCore[0].y,stemCore[0].z);
+    ctx.moveTo(p0.x,p0.y);
+    for(let i=1;i<stemCore.length;i++){
+      let p=proj(stemCore[i].x,stemCore[i].y,stemCore[i].z);
+      ctx.lineTo(p.x,p.y);
+    }
+    ctx.strokeStyle=C.stem;ctx.lineWidth=4*p0.s;ctx.stroke();
+  }
+
+  stemFlares.forEach(f=>{
+    let p1=proj(f.a.x,f.a.y,f.a.z),p2=proj(f.b.x,f.b.y,f.b.z);
+    ctx.beginPath();ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);
+    ctx.strokeStyle=C.stem;ctx.lineWidth=2.0*p1.s;ctx.stroke();
+  });
+
+  stemRings.forEach(ring=>{
+    ctx.beginPath();
+    let p0=proj(ring[0].x,ring[0].y,ring[0].z);
+    ctx.moveTo(p0.x,p0.y);
+    for(let i=1;i<ring.length;i++){
+      let p=proj(ring[i].x,ring[i].y,ring[i].z);
+      ctx.lineTo(p.x,p.y);
+    }
+    ctx.closePath();
+    ctx.strokeStyle=C.stem;ctx.lineWidth=2.5*p0.s;ctx.stroke();
+  });
+
+  nodes.forEach(n=>{
+    const p=proj(n.x,n.y,n.z);
+    let r=(n.layer===-1?1.2:2)*p.s;
+    if(n.act>0){ctx.fillStyle='#ffffff';ctx.shadowBlur=15;ctx.shadowColor='#00ffff';r*=2.5;}
+    else{
+      if(n.layer===-1) ctx.fillStyle=C.stem;
+      else if(n.layer===0) ctx.fillStyle=C.L0;
+      else if(n.layer===1) ctx.fillStyle=C.L1;
+      else if(n.layer===2) ctx.fillStyle=C.L2;
+      else ctx.fillStyle=C.L3;
+      ctx.shadowBlur=0;
+    }
+    ctx.beginPath();ctx.arc(p.x,p.y,Math.max(.5,r),0,7);ctx.fill();ctx.shadowBlur=0;
+  });
+
+  for(let i=parts.length-1;i>=0;i--){
+    const pt=parts[i];pt.p+=pt.sp;if(pt.p>=1){parts.splice(i,1);continue}
+    const x=pt.a.x+(pt.b.x-pt.a.x)*pt.p, y=pt.a.y+(pt.b.y-pt.a.y)*pt.p, z=pt.a.z+(pt.b.z-pt.a.z)*pt.p, p=proj(x,y,z);
+    ctx.fillStyle='#fff';ctx.shadowBlur=15;ctx.shadowColor='#ff0';ctx.beginPath();ctx.arc(p.x,p.y,2.5*p.s,0,7);ctx.fill();ctx.shadowBlur=0;
+  }
+  ctx.globalCompositeOperation='source-over';
+  requestAnimationFrame(loop);
+}
+
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function VS(id){ 
+  try {
+    if(!vocabCache){
+      vocabCache=[];
+      const{Module}=window.SPOK;
+      const nv=Module.ccall('spok_vocab_size','number',[],[]);
+      for(let i=0;i<nv;i++) vocabCache.push(Module.UTF8ToString(Module._spok_vocab(i)));
+    } 
+    return vocabCache[id]||'?';
+  } catch(e){console.error('VS error:',e);return '?';}
+}
+
+function readRoles(len){
+  const{Module}=window.SPOK;
+  const n=Module.ccall('spok_last_roles','number',['number','number'],[ptrRoles,MAXLEN]);
+  const roles=[];
+  const readN=Math.min(n,len,MAXLEN);
+  for(let i=0;i<readN;i++) roles.push(Module.HEAP32[(ptrRoles>>2)+i]);
+  while(roles.length<len) roles.push(-1);
+  return roles;
+}
+
+async function analyze(){
+  if(!window.SPOK||streamActive||analyzeLock)return; analyzeLock=true;
+  const btn=document.getElementById('btnRun');btn.disabled=true;
+  const{Module}=window.SPOK,text=document.getElementById('input').value.trim();
+  const panel=document.getElementById('verdictPanel'),ind=document.getElementById('analyzingInd');
+  if(!text){analyzeLock=false;btn.disabled=false;return}
+  try{
+    nodes.forEach(n=>n.act=-1);edges.forEach(e=>e.on=false);parts=[];
+    panel.classList.remove('show');panel.innerHTML='';
+    ind.classList.add('active');
+    tcam.x=0;tcam.y=0;tcam.z=0;tcam.zoom=.9;await sleep(200);
+    const t0=performance.now();
+    const bl=Module.lengthBytesUTF8(text)+1,bp=Module._malloc(bl);Module.stringToUTF8(text,bp,bl);
+    const n=Module.ccall('spok_tokenize','number',['number','number','number'],[bp,ptrIds,MAXLEN]);Module._free(bp);
+    const ids=new Int32Array(MAXLEN);for(let i=0;i<n;i++)ids[i]=Module.HEAP32[(ptrIds>>2)+i];
+    const conf=Module.ccall('spok_predict','number',['number','number','number'],[ptrIds,n,ptrNextWord]);
+    const nw=Module.HEAP32[ptrNextWord>>2];
+    const acts=[];for(let L=0;L<NLAYERS;L++){Module.ccall('spok_get_layer_activations',null,['number','number'],[L,ptrActs]);const a=new Float32Array(HIDDEN);for(let i=0;i<HIDDEN;i++)a[i]=Module.HEAPF32[(ptrActs>>2)+i];acts.push(a)}
+    const roles=readRoles(n);
+    document.getElementById('stLat').textContent=(performance.now()-t0).toFixed(2)+' ms';
+    
+    for(let t=0;t<n;t++){
+      const role=roleLabel(roles[t]);
+      const row=document.createElement('div');row.className='vrow';
+      row.innerHTML=`<span class="role-badge ${role.cls}">${role.txt}</span><span class="word">${VS(ids[t])}</span><div class="bar"><div></div></div>`;
+      panel.appendChild(row);
+      setTimeout(()=>row.querySelector('.bar>div').style.width='100%',50);
+    }
+    const nb=document.createElement('div');nb.className='next-word-box';
+    nb.innerHTML=`PREDICTION: <span>${VS(nw)}</span>`;
+    panel.appendChild(nb);
+    
+    const vb=document.createElement('div');vb.className='verification-box';const ok=conf>0.5;
+    vb.innerHTML=`<div class="verification-status ${ok?'valid':'invalid'}">${ok?'✓ VALID':'✗ INVALID'}</div><div class="verification-details"><span>Confidence<b>${(conf*100).toFixed(0)}%</b></span><span>Tokens<b>${n}</b></span></div>`;
+    panel.appendChild(vb);
+    
+    panel.classList.add('show');
+
+    if(!hideVisualization){
+      tcam.y=0;tcam.zoom=2;await sleep(400);
+      nodes.filter(x=>x.layer===0).forEach((x,i)=>x.act=(i%2===0)?1:-1);
+      for(let L=0;L<NLAYERS&&L<acts.length;L++){
+        const wd=acts[L];const cn=nodes.filter(x=>x.layer===L+1);
+        cn.forEach((x,i)=>x.act=wd[i%HIDDEN]>0?1:-1);
+        edges.forEach(e=>{
+          if(e.a.layer===L && e.a.act>0 && e.b.act>0){
+            e.on=true;
+            if(parts.length<3000) parts.push({a:e.a,b:e.b,p:0,sp:.03+Math.random()*.02});
+          }
+        });
+        let ax=0,ay=0,c=0;cn.forEach(x=>{if(x.act>0){ax+=x.x;ay+=x.y;c++}});
+        if(c){tcam.x=ax/c*1.2;tcam.y=ay/c}tcam.zoom=2.2;await sleep(500);
+      }
+      tcam.x=0;tcam.y=0;tcam.z=0;tcam.zoom=.9;await sleep(1000);
+    }
+    nodes.forEach(x=>x.act=-1);edges.forEach(e=>e.on=false);
+  }catch(e){
+    console.error(e);
+    panel.innerHTML=`<div style="color:#f55;font-size:12px;font-weight:bold">Gagal: ${e.message}</div>`;
+    panel.classList.add('show');
+  }finally{
+    analyzeLock=false;btn.disabled=false;ind.classList.remove('active');
+  }
+}
+
+async function generate(){
+  if(!window.SPOK||streamActive||analyzeLock)return; analyzeLock=true;
+  const btn=document.getElementById('btnGen');btn.disabled=true;
+  const{Module}=window.SPOK,text=document.getElementById('input').value.trim();
+  const panel=document.getElementById('verdictPanel'),ind=document.getElementById('analyzingInd');
+  if(!text){analyzeLock=false;btn.disabled=false;return}
+  try{
+    nodes.forEach(n=>n.act=-1);edges.forEach(e=>e.on=false);parts=[];
+    panel.classList.remove('show');panel.innerHTML='';
+    ind.classList.add('active');
+    tcam.x=0;tcam.y=0;tcam.z=0;tcam.zoom=.9;await sleep(200);
+    const t0=performance.now();
+    const bl=Module.lengthBytesUTF8(text)+1,bp=Module._malloc(bl);Module.stringToUTF8(text,bp,bl);
+    const n=Module.ccall('spok_tokenize','number',['number','number','number'],[bp,ptrIds,MAXLEN]);Module._free(bp);
+    if(n<=0)throw new Error('Prompt kosong / tidak dikenal.');
+    const promptIds=[];for(let i=0;i<n;i++)promptIds.push(Module.HEAP32[(ptrIds>>2)+i]);
+    const g=Module.ccall('spok_generate','number',['number','number','number','number'],[ptrIds,n,ptrGen,GEN_MAX]);
+    const genIds=[];for(let i=0;i<g;i++)genIds.push(Module.HEAP32[(ptrGen>>2)+i]);
+    const acts=[];for(let L=0;L<NLAYERS;L++){Module.ccall('spok_get_layer_activations',null,['number','number'],[L,ptrActs]);const a=new Float32Array(HIDDEN);for(let i=0;i<HIDDEN;i++)a[i]=Module.HEAPF32[(ptrActs>>2)+i];acts.push(a)}
+    const promptRoles=readRoles(n);
+    document.getElementById('stLat').textContent=(performance.now()-t0).toFixed(2)+' ms';
+
+    for(let t=0;t<n;t++){
+      const role=roleLabel(promptRoles[t]);
+      const row=document.createElement('div');row.className='vrow';
+      row.innerHTML=`<span class="role-badge ${role.cls}">${role.txt}</span><span class="word">${VS(promptIds[t])}</span><div class="bar"><div></div></div>`;
+      panel.appendChild(row);
+      setTimeout(()=>row.querySelector('.bar>div').style.width='100%',50);
+    }
+    for(let t=0;t<g;t++){
+      const role=roleLabel(n+t+1);
+      const row=document.createElement('div');row.className='vrow gen';
+      row.innerHTML=`<span class="role-badge ${role.cls}">${role.txt}</span><span class="word">+ ${VS(genIds[t])}</span><div class="bar"><div></div></div>`;
+      panel.appendChild(row);
+      setTimeout(()=>row.querySelector('.bar>div').style.width='100%',200+t*100);
+    }
+    const sentence=[...promptIds,...genIds].map(VS).join(' ');
+    const nb=document.createElement('div');nb.className='next-word-box';
+    nb.innerHTML=`PARAGRAF:<br><span style="font-size:13px;line-height:1.5;display:inline-block;word-break:break-word">${sentence}</span>`;
+    panel.appendChild(nb);
+
+    const vb=document.createElement('div');vb.className='verification-box';
+    const stopped=g<GEN_MAX;
+    vb.innerHTML=`<div class="verification-status ${g>0?'valid':'invalid'}">${g>0?'✓ TERSTRUKTUR':'✗ TIDAK ADA JAWABAN'}</div><div class="verification-details"><span>Token Baru<b>${g}</b></span><span>Selesai<b>${stopped?'EOS':'MAX'}</b></span><span>Prompt<b>${n}</b></span></div>`;
+    panel.appendChild(vb);
+
+    panel.classList.add('show');
+
+    if(!hideVisualization){
+      tcam.y=0;tcam.zoom=2;await sleep(400);
+      nodes.filter(x=>x.layer===0).forEach((x,i)=>x.act=(i%2===0)?1:-1);
+      for(let L=0;L<NLAYERS&&L<acts.length;L++){
+        const wd=acts[L];const cn=nodes.filter(x=>x.layer===L+1);
+        cn.forEach((x,i)=>x.act=wd[i%HIDDEN]>0?1:-1);
+        edges.forEach(e=>{
+          if(e.a.layer===L && e.a.act>0 && e.b.act>0){
+            e.on=true;
+            if(parts.length<3000) parts.push({a:e.a,b:e.b,p:0,sp:.03+Math.random()*.02});
+          }
+        });
+        let ax=0,ay=0,c=0;cn.forEach(x=>{if(x.act>0){ax+=x.x;ay+=x.y;c++}});
+        if(c){tcam.x=ax/c*1.2;tcam.y=ay/c}tcam.zoom=2.2;await sleep(500);
+      }
+      tcam.x=0;tcam.y=0;tcam.z=0;tcam.zoom=.9;await sleep(1000);
+    }
+    nodes.forEach(x=>x.act=-1);edges.forEach(e=>e.on=false);
+  }catch(e){
+    console.error(e);
+    panel.innerHTML=`<div style="color:#f55;font-size:12px;font-weight:bold">Gagal: ${e.message}</div>`;
+    panel.classList.add('show');
+  }finally{
+    analyzeLock=false;btn.disabled=false;ind.classList.remove('active');
+  }
+}
+
+const btnSettings=document.getElementById('btnSettings');
+const panelSettings=document.getElementById('settings-panel');
+
+btnSettings.onclick=()=>panelSettings.classList.add('show');
+document.getElementById('btnCloseSettings').onclick=()=>panelSettings.classList.remove('show');
+
+document.getElementById('setNodes').oninput=(e)=>{document.getElementById('lblNodes').textContent=parseInt(e.target.value).toLocaleString();};
+document.getElementById('setStemBend').oninput=(e)=>{document.getElementById('lblStemBend').textContent=e.target.value;};
+document.getElementById('setRingRad').oninput=(e)=>{document.getElementById('lblRingRad').textContent=e.target.value;};
+document.getElementById('setRingH').oninput=(e)=>{document.getElementById('lblRingH').textContent=e.target.value;};
+document.getElementById('setNerveLen').oninput=(e)=>{document.getElementById('lblNerveLen').textContent=e.target.value;};
+document.getElementById('setNerveDen').oninput=(e)=>{document.getElementById('lblNerveDen').textContent=e.target.value;};
+
+document.getElementById('btnApplySettings').onclick=()=>{
+  window.SPK_SETTINGS.nodeCount=parseInt(document.getElementById('setNodes').value);
+  window.SPK_SETTINGS.stemBend=parseInt(document.getElementById('setStemBend').value);
+  window.SPK_SETTINGS.ringRadius=parseInt(document.getElementById('setRingRad').value);
+  window.SPK_SETTINGS.ringHeight=parseFloat(document.getElementById('setRingH').value);
+  window.SPK_SETTINGS.nerveLength=parseInt(document.getElementById('setNerveLen').value);
+  window.SPK_SETTINGS.nerveDensity=parseInt(document.getElementById('setNerveDen').value);
+  window.SPK_SETTINGS.showAllEdges=document.getElementById('setEdges').checked;
+  window.SPK_SETTINGS.colors.L0=document.getElementById('colL0').value;
+  window.SPK_SETTINGS.colors.L1=document.getElementById('colL1').value;
+  window.SPK_SETTINGS.colors.L2=document.getElementById('colL2').value;
+  window.SPK_SETTINGS.colors.L3=document.getElementById('colL3').value;
+  window.SPK_SETTINGS.colors.stem=document.getElementById('colStem').value;
+  panelSettings.classList.remove('show');
+  document.getElementById('loadMsg').textContent="Rebuilding neural net...";
+  document.getElementById('loading').classList.remove('hide');
+  setTimeout(()=>{initGraph();document.getElementById('loading').classList.add('hide');},100);
+};
+
+canvas.addEventListener('pointerdown',e=>{window._drag=true;window._px=e.clientX;window._py=e.clientY});
+canvas.addEventListener('pointerup',()=>window._drag=false);
+canvas.addEventListener('pointerleave',()=>window._drag=false);
+canvas.addEventListener('pointermove',e=>{
+  if(!window._drag)return;
+  tcam.x-=(e.clientX-window._px)*1.5;
+  tcam.y+=(e.clientY-window._py)*1.5;
+  window._px=e.clientX;window._py=e.clientY;
+});
+document.getElementById('btnZoomIn').onclick=()=>tcam.zoom=Math.min(tcam.zoom*1.3,4);
+document.getElementById('btnZoomOut').onclick=()=>tcam.zoom=Math.max(tcam.zoom/1.3,.5);
+document.getElementById('btnRun').onclick=analyze;
+document.getElementById('btnGen').onclick=generate;
+document.getElementById('input').addEventListener('keydown',e=>{if(e.key==='Enter'){if(e.shiftKey)generate();else analyze();}});
+document.getElementById('btnHideViz').onclick=e=>{hideVisualization=!hideVisualization;e.target.textContent=hideVisualization?'SHOW BRAIN':'HIDE BRAIN';e.target.classList.toggle('active',hideVisualization);if(hideVisualization)ctx.clearRect(0,0,W,H)};
+
+document.getElementById('btnStream').onclick=e=>{
+  if(!window.SPOK||analyzeLock)return;
+  streamActive=!streamActive;
+  e.target.style.background=streamActive?'#ff3dd4':'rgba(255,61,212,.1)';
+  e.target.style.color=streamActive?'#000':'#ff3dd4';
+  e.target.textContent=streamActive?'STOP':'STREAM';
+  if(streamActive)(async()=>{
+    const S=["teknologi adalah","fotosintesis adalah","dokter adalah","pembelajaran aktif adalah"];
+    while(streamActive){
+      const sv=streamActive;streamActive=false;
+      document.getElementById('input').value=S[Math.floor(Math.random()*S.length)];
+      await generate();
+      streamActive=sv;await sleep(3000);
+    }
+  })();
+};
+</script>
+</body>
+</html>
