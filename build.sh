@@ -8,36 +8,16 @@ EMXX="${EMXX:-$PREFIX/opt/emscripten/em++}"
 # =========================================================
 
 echo "[*] Building native trainer..."
-g++ -O3 -std=c++17 spok_xnor.cpp -o spok_native
-
+g++ -O3 -std=c++17 -fopenmp spok_xnor.cpp -o spok_native
 echo ""
 echo "[*] Membersihkan flag stop lama..."
 rm -f stop_training.flag
 
-echo ""
-echo "    + Dataset paragraf panjang dibuat (8 file):"
-ls -1 dataset/*.txt | sed 's/^/      - /'
-TOTAL_LINES=$(cat dataset/*.txt | wc -l)
-echo "    + Total: $TOTAL_LINES paragraf panjang (15-40 kata per paragraf)"
 
 echo ""
-echo "[*] Cleaning stale artifacts (vocab schema + weights + manifest)..."
-rm -f vocab.json spok_weights.bin dataset.txt
+echo "[*] Cleaning stale artifacts (vocab schema + weights + checkpoint)..."
+rm -f vocab.json spok_weights.bin spok_ckpt.json
 
-echo ""
-echo "[*] Membuat manifest dataset.txt untuk WASM..."
-: > dataset.txt
-for f in dataset/*.txt; do
-  [ -f "$f" ] || continue
-  cat "$f" >> dataset.txt
-  echo "" >> dataset.txt
-done
-if [ -s dataset.txt ]; then
-  echo "    + dataset.txt ($(wc -l < dataset.txt) baris)"
-else
-  rm -f dataset.txt
-  echo "    + tidak ada file dataset -> mode fallback CORPUS"
-fi
 
 echo ""
 echo "[*] Running native accuracy-driven training..."

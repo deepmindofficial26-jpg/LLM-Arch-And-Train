@@ -23,15 +23,18 @@ static void moe_accumulate_expert_usage(const TrainingCache& cache) {
     int total_slots = g_model.num_blocks * MOE_EXPERTS;
     if ((int)g_moe_cum_counts.size() != total_slots)
         g_moe_cum_counts.assign(total_slots, 0);
+    int K = MOE_TOP_K;
     for (int b = 0; b < g_model.num_blocks; b++) {
         const auto& ffn_c = cache.block_caches[b].ffn;
         if (!ffn_c.valid) continue;
-        for (int t = 0; t < ffn_c.seq_len; t++) {
-            int e = ffn_c.selected_expert[t];
+        int n_sel = (int)ffn_c.selected_expert.size();
+        if (n_sel != ffn_c.seq_len * K) continue;   // guard: cache harus konsisten
+        for (int idx = 0; idx < n_sel; idx++) {
+            int e = ffn_c.selected_expert[idx];
             if (e < 0 || e >= MOE_EXPERTS) continue;
             g_moe_cum_counts[b * MOE_EXPERTS + e]++;
         }
-        g_moe_cum_tokens += ffn_c.seq_len;
+        g_moe_cum_tokens += n_sel;                  // = T * K
     }
 }
 
@@ -125,12 +128,14 @@ struct MoEAnomalyDetector {
                 for (float u : usage) var += (u - mean) * (u - mean);
                 var /= (float)usage.size();
                 float std_dev = std::sqrt(var);
-                float expected_std = 1.0f / std::sqrt((float)usage.size());
-                if (mean > 0.05f && std_dev < 0.5f * expected_std) {
+                // [FIX] Threshold sebelumnya salah. expected_std = 1/sqrt(N) itu std
+                // untuk COLLAPSE (1 expert dominan), bukan uniform. Uniform = std 0.
+                // Data empiris: uniform<0.02, sehat 0.05-0.15, collapse>0.30.
+                if (mean > 0.05f && std_dev < 0.02f) {
                     r.usage_too_uniform = true;
                     snprintf(buf, sizeof(buf),
-                             "  usage_too_uniform: std %.4f (expected ~%.4f)\n",
-                             std_dev, expected_std);
+                             "  usage_too_uniform: std %.4f < 0.02\n",
+                             std_dev);
                     r.details += buf;
                 }
             }

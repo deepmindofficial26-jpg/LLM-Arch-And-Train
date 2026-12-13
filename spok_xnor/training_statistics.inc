@@ -23,14 +23,21 @@ static float compute_epoch_loss() {
     float total_loss = 0.0f;
     int n = dataset_size();
     if (n <= 0) return 0.0f;
+    printf("[EVAL] compute_epoch_loss: %d samples...\n", n);
+    auto _t0 = std::chrono::steady_clock::now();
+    int step = 1;
+    if (EVAL_SAMPLE_SIZE > 0 && n > EVAL_SAMPLE_SIZE)
+        step = std::max(1, n / EVAL_SAMPLE_SIZE);
     int valid = 0;
-    for (int i = 0; i < n; i++) {
-        // [CKPT] Interrupt check every 32 samples
-        if ((i & 31) == 0 && g_ctrl_c_pressed) break;
+    for (int i = 0; i < n; i += step) {
+        if (g_ctrl_c_pressed) break;
         std::vector<float> logits, role_logits;
         float l = sequence_loss(ds_get(i), logits, role_logits);
         if (std::isfinite(l)) { total_loss += l; valid++; }
     }
+    int _sec = (int)std::chrono::duration_cast<std::chrono::seconds>(
+                   std::chrono::steady_clock::now() - _t0).count();
+    printf("[EVAL] compute_epoch_loss done (%ds)\n", _sec);
     return valid > 0 ? total_loss / valid : 0.0f;
 }
 

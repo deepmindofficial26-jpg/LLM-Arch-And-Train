@@ -146,9 +146,10 @@ EXPORT int spok_generate_text(const char* prompt, char* out_buf, int out_cap) {
     int cap = std::max(1, samp_max_new_tokens());
     std::vector<int> gen(cap, 0);
     int n = spok_generate(ids.data(), (int)ids.size(), gen.data(), cap);
-    std::string s;
-    for (int i = 0; i < n; i++) { if (i) s += ' '; s += g_tokenizer.decode(gen[i]); }
-    g_decode_buf = s;
+    // [BPE-UPGRADE] decode seluruh sequence, bukan per-token (karena token
+    // multi-byte dan perlu UTF-8 aware)
+    std::vector<int> out_ids(gen.begin(), gen.begin() + n);
+    g_decode_buf = g_tokenizer.decode_sequence(out_ids);
     int cpy = std::min(out_cap - 1, (int)g_decode_buf.size());
     memcpy(out_buf, g_decode_buf.data(), cpy);
     out_buf[cpy] = '\0';
@@ -297,7 +298,7 @@ EXPORT int spok_load_vocab_from_memory(const char* json, int len) {
     std::string text(json, (size_t)len);
     if (!g_tokenizer.load_memory(text)) return -5;
     std::mt19937 rng(42);
-    g_model.init((int)g_tokenizer.id2word.size(), DIM, N_BLOCKS, GQA_HEADS, FFN_DIM, rng);
+    g_model.init((int)g_tokenizer.id2bytes.size(), DIM, N_BLOCKS, GQA_HEADS, FFN_DIM, rng);
     return 0;
 }
 

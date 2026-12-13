@@ -1,3 +1,4 @@
+/dataset_fasttest
 *.json
 spok_stress
 spok_gradcheck

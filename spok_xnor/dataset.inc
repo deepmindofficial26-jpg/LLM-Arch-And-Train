@@ -5,8 +5,7 @@ static std::vector<Sample> g_dataset;
 static std::vector<std::vector<std::string>> g_sentences;
 static bool g_folder_mode = false;
 
-static constexpr int DATASET_HARD_SAMPLE_LIMIT = 500000; // [MSP2-8]
-
+static constexpr int DATASET_HARD_SAMPLE_LIMIT = 2000000; // [1M-UPGRADE] was 500K
 static int dataset_size() { return (int)g_dataset.size(); }
 static const Sample& ds_get(int i) { return g_dataset[i]; }
 static int eos_id() { return g_tokenizer.encode(EOS_TOKEN); }
@@ -25,7 +24,10 @@ static void append_sentences(std::vector<std::vector<std::string>>& out,
                              std::unordered_set<std::string>& seen) {
     std::istringstream f(text);
     std::string line;
+    int line_count = 0;
     while (std::getline(f, line)) {
+        // [SIGINT] cek setiap 4096 baris — responsif ≤0.1 detik
+        if ((line_count++ & 4095) == 0 && g_ctrl_c_pressed) return;
         if ((int)out.size() >= DATASET_HARD_SAMPLE_LIMIT) break; // guard OOM
         std::istringstream iss(line);
         std::string raw;
@@ -60,12 +62,22 @@ static std::vector<std::vector<std::string>> read_dataset_folder() {
     closedir(d);
     std::sort(files.begin(), files.end());
     std::unordered_set<std::string> seen;
+    int file_idx = 0;
     for (const auto& name : files) {
+        if (g_ctrl_c_pressed) {
+            printf("[DATA] Ctrl+C — menghentikan read_dataset_folder pada file %d/%zu\n",
+                   file_idx, files.size());
+            break;
+        }
+        file_idx++;
+        printf("[DATA] reading %d/%d: %s\n", file_idx, (int)files.size(), name.c_str());
         std::string path = std::string(DATASET_DIR) + "/" + name;
         std::ifstream f(path);
         if (!f.is_open()) continue;
         std::stringstream ss; ss << f.rdbuf();
+        size_t before = out.size();
         append_sentences(out, ss.str(), seen);
+        printf("[DATA]   +%zu kalimat (total %zu)\n", out.size() - before, out.size());
         if ((int)out.size() >= DATASET_HARD_SAMPLE_LIMIT) break;
     }
     return out;
@@ -92,20 +104,26 @@ static void push_full_sequence_sample(const std::vector<int>& wid) {
         return;
     }
 
-    // Sink = 2, window = MAXLEN. Sink inisial harus < MAXLEN. Guard.
-    int sink_size = 2;
+    // [FIX] Sink size dari config. Sebelumnya hardcode 2, padahal attention_kit
+    // dan kv_cache pakai MODERN_SINK_TOKENS → latent inconsistency kalau config diubah.
+    int sink_size = MODERN_SINK_TOKENS;
     int window_size = MAXLEN;
-    if (window_size <= sink_size || window_size > MAXLEN) {
-        // [MSP2-8] Konfigurasi tidak masuk akal. Jangan lanjut.
-        SPOK_GUARD_MSG("dataset", "MAXLEN terlalu kecil vs sink_size — sample di-skip");
+    if (sink_size < 0 || window_size <= sink_size || window_size > MAXLEN) {
+        SPOK_GUARD_MSG("dataset", "MAXLEN tidak konsisten vs MODERN_SINK_TOKENS — sample di-skip");
         return;
     }
-    for (int start = sink_size; start + (window_size - sink_size) <= len; start++) {
+    int stride = window_size - sink_size;   // [PERF] stride=window, bukan 1
+    for (int start = sink_size; start + (window_size - sink_size) <= len; start += stride) {
         if (dataset_size() >= DATASET_HARD_SAMPLE_LIMIT) break;
         Sample sm;
         for (int i = 0; i < MAXLEN; i++) { sm.ids[i] = 0; sm.targets[i] = 0; sm.labels[i] = 0; }
-        sm.ids[0] = wid[0]; sm.targets[0] = wid[1]; sm.labels[0] = 1;
-        sm.ids[1] = wid[1]; sm.targets[1] = (len > 2) ? wid[2] : eos; sm.labels[1] = 2;
+        // Sink tokens (generalisasi; IDENTIK dengan kode lama saat MODERN_SINK_TOKENS=2)
+        for (int s = 0; s < sink_size; s++) {
+            sm.ids[s] = wid[s];
+            sm.targets[s] = (s + 1 < len) ? wid[s + 1] : eos;
+            sm.labels[s] = std::min(s + 1, NCLASSES - 1);
+        }
+        // Sliding window tokens
         for (int i = 0; i < window_size - sink_size; i++) {
             int real_idx = start + i;
             sm.ids[sink_size + i] = wid[real_idx];
@@ -121,20 +139,39 @@ static void push_full_sequence_sample(const std::vector<int>& wid) {
 static void build_dataset_from_sentences(const std::vector<std::vector<std::string>>& sentences) {
     g_dataset.clear();
     int nv = (int)g_tokenizer.id2word.size();
-    for (const auto& s : sentences) {
+    int truncated = 0;
+    size_t total = sentences.size();
+    for (size_t idx = 0; idx < total; idx++) {
         if (dataset_size() >= DATASET_HARD_SAMPLE_LIMIT) break;
-        std::vector<int> wid;
-        bool ok = true;
-        for (const auto& w : s) {
-            int id = g_tokenizer.encode(w);
-            // [FIX] OOV → UNK (id=1), jangan drop kalimat.
-            // Hanya drop jika id keluar range vocab.
-            if (id < 0 || id >= nv) { ok = false; break; }
-            wid.push_back(id);
+        // [SIGINT] cek setiap 1024 kalimat, log progress setiap 50K
+        if ((idx & 1023) == 0) {
+            if (g_ctrl_c_pressed) {
+                printf("[DATA] Ctrl+C — stop build dataset pada %zu/%zu\n", idx, total);
+                break;
+            }
+            if (idx > 0 && (idx % 50000) == 0) {
+                printf("[DATA] build: %zu/%zu (%.1f%%) — %d samples\n",
+                       idx, total, 100.0 * idx / total, dataset_size());
+            }
         }
-        if (!ok || wid.empty()) continue;
+        const auto& s = sentences[idx];
+        std::string line;
+        for (const auto& w : s) { if (!line.empty()) line += ' '; line += w; }
+        std::vector<int> wid = g_tokenizer.tokenize(line);
+        if (wid.empty()) continue;
+        bool ok = true;
+        for (int id : wid) if (id < 0 || id >= nv) { ok = false; break; }
+        if (!ok) continue;
+        if ((int)wid.size() > MAXLEN * 4) {
+            wid.resize(MAXLEN * 4);
+            truncated++;
+        }
         push_full_sequence_sample(wid);
     }
+    if (truncated > 0)
+        printf("[DATA] Truncated %d sequences (>MAXLEN*4 tokens)\n", truncated);
+    printf("[DATA] build DONE: %d samples from %zu sentences\n",
+           dataset_size(), total);
 }
 
 static void build_dataset_fallback() {

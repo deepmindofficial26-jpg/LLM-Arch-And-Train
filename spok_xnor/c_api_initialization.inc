@@ -4,14 +4,45 @@
 extern "C" {
 
 EXPORT void spok_init() {
+    auto t_start = std::chrono::steady_clock::now();
+    auto print_stage = [&](const char* name) {
+        auto t = std::chrono::steady_clock::now();
+        int sec = (int)std::chrono::duration_cast<std::chrono::seconds>(t - t_start).count();
+        printf("[TIMING] %s: +%ds (total %ds)\n", name, sec, sec);
+    };
+
     g_sentences = read_dataset_folder();
+    print_stage("read_dataset_folder");
+    if (g_ctrl_c_pressed) {
+        printf("[SIGINT] abort setelah read_dataset_folder — tidak lanjut\n");
+        return;
+    }
+
     if (!g_sentences.empty()) {
         g_folder_mode = true;
-        g_tokenizer.build_from_sentences(g_sentences);
-        g_tokenizer.save(VOCAB_PATH);
+        if (g_tokenizer.load(VOCAB_PATH)) {
+            printf("[DATA] Loaded existing BPE vocab from %s\n", VOCAB_PATH);
+        } else {
+            printf("[DATA] No valid BPE vocab — training new (subsample %d, target %d)\n",
+                   BPE_TRAIN_SAMPLES, BPE_TARGET_VOCAB);
+            g_tokenizer.build_from_sentences(g_sentences);
+            print_stage("BPE training");
+            if (g_ctrl_c_pressed) {
+                printf("[SIGINT] abort setelah BPE training — partial vocab TIDAK disimpan\n");
+                return;
+            }
+            g_tokenizer.save(VOCAB_PATH);
+            printf("[DATA] BPE vocab saved to %s\n", VOCAB_PATH);
+        }
         build_dataset_from_sentences(g_sentences);
-        printf("[DATA] Folder: %zu kalimat | %d sampel | vocab=%d\n",
-               g_sentences.size(), dataset_size(), (int)g_tokenizer.id2word.size());
+        print_stage("build_dataset_from_sentences");
+        if (g_ctrl_c_pressed) {
+            printf("[SIGINT] abort setelah build dataset\n");
+            return;
+        }
+        printf("[DATA] Folder: %zu kalimat | %d sampel | vocab=%zu\n",
+               g_sentences.size(), dataset_size(), g_tokenizer.id2bytes.size());
+        std::vector<std::vector<std::string>>().swap(g_sentences);
     } else {
         g_folder_mode = false;
         if (!g_tokenizer.load(VOCAB_PATH)) {
@@ -19,19 +50,21 @@ EXPORT void spok_init() {
             g_tokenizer.save(VOCAB_PATH);
         }
         build_dataset_fallback();
-        printf("[DATA] Fallback: %d kalimat | vocab=%d\n",
-               dataset_size(), (int)g_tokenizer.id2word.size());
+        printf("[DATA] Fallback: %d kalimat | vocab=%zu\n",
+               dataset_size(), g_tokenizer.id2bytes.size());
     }
-    std::mt19937 rng(42);
-    g_model.init((int)g_tokenizer.id2word.size(), DIM, N_BLOCKS, GQA_HEADS, FFN_DIM, rng);
-}
 
+    std::mt19937 rng(42);
+    g_model.init((int)g_tokenizer.id2bytes.size(), DIM, N_BLOCKS, GQA_HEADS, FFN_DIM, rng);
+    print_stage("model init");
+}
 EXPORT int spok_build_vocab() {
     g_sentences = read_dataset_folder();
     if (!g_sentences.empty()) {
         g_folder_mode = true;
         g_tokenizer.build_from_sentences(g_sentences);
         build_dataset_from_sentences(g_sentences);
+        std::vector<std::vector<std::string>>().swap(g_sentences);
     } else {
         g_folder_mode = false;
         g_tokenizer.build_from_corpus();

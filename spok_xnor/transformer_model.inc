@@ -95,8 +95,9 @@ struct TransformerModel {
                     dropout_make_mask(bc.attn.qkv_drop, ts, DROPOUT_RATE, s ^ 0x11111111u);
                     int fd_cur = MOE_ENABLE ? blocks[b].moe_ffn.get_fd()
                                             : blocks[b].ffn.fc1.out_dim;
+                    int K_cur  = MOE_ENABLE ? blocks[b].moe_ffn.top_k : 1;
                     if (fd_cur > 0)
-                        dropout_make_mask(bc.ffn.post_drop, seq_len * fd_cur,
+                        dropout_make_mask(bc.ffn.post_drop, seq_len * K_cur * fd_cur,
                                           DROPOUT_RATE, s ^ 0x33333333u);
                 }
             }
@@ -113,7 +114,7 @@ struct TransformerModel {
             BlockActivations* bc = cache ? &cache->block_caches[b] : nullptr;
             blocks[b].forward(x.data(), seq_len, bo.data(), aaw[b], bc);
             if (cache) cache->bi[b + 1] = bo;
-            x = bo;
+            x.swap(bo);  // [OPT] pointer swap; tidak deep-copy ts floats per block
         }
 
         std::vector<float> fn(ts);

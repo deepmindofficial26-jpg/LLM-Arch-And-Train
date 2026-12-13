@@ -14,7 +14,7 @@
 //   - BIN_VERSION 10 (+forget gate, +head gate, +sink, +token-shift)
 //   - Blok MODERN_* di bawah mengambil alih default spok_modern.h
 // =========================================================
-static constexpr int MAXLEN       = 32;   // Jendela memori (2 Sink + 10 Sliding)
+static constexpr int MAXLEN       = 64;   // [BPE-UPGRADE] 32 → 64 (BPE kompres ~2-3 byte/token)
 static constexpr int NCLASSES     = MAXLEN + 1;
 static constexpr int DIM          = 256;
 static constexpr int NVOCAB       = 83;
@@ -38,7 +38,8 @@ static constexpr bool  DROPOUT_ENABLE  = true;
 static constexpr float LABEL_SMOOTHING = 0.15f;
 static constexpr float WEIGHT_DECAY    = 1e-2f;
 static constexpr float RESIDUAL_SCALE  = 0.1f;
-static constexpr int   TRAINING_EPOCHS = 30;
+// [REMOVED] TRAINING_EPOCHS — dead constant (tidak dipakai di manapun);
+//           yang aktif adalah MAX_TRAIN_EPOCHS di bawah
 // Stabilizer
 static constexpr float WEIGHT_CLIP     = 5.0f;
 static constexpr float MOMENTUM_CLIP   = 2.0f;
@@ -57,12 +58,34 @@ static constexpr float LR_COSINE_MIN     = 3e-5f;   // v5.0: was 1e-4
 static constexpr float LR_RESTART_FACTOR = 0.5f;
 static constexpr float LR_RESTART_FLOOR  = 0.125f;
 // Accuracy-Driven Training
-static constexpr float TARGET_ACCURACY      = 0.83f;
-static constexpr int   MAX_TRAIN_EPOCHS     = 20;
+// [1M-UPGRADE] Tuned for 1M dataset on 2 vCPU Colab (~4 jam/epoch).
+static constexpr float TARGET_ACCURACY      = 0.85f;
+static constexpr int   MAX_TRAIN_EPOCHS     = 10;
 static constexpr int   EVAL_INTERVAL        = 10;
-static constexpr int   PATIENCE             = 15;
+static constexpr int   PATIENCE             = 3;
+
+// [BPE-UPGRADE] Byte-level BPE tokenizer (migrasi dari word-level).
+// BIN_VERSION wajib naik: .bin lama tidak kompatibel (vocab hash beda).
+static constexpr int  BPE_TARGET_VOCAB     = 4096;    // vocab akhir (259 base + merges)
+static constexpr int  BPE_TRAIN_SAMPLES    = 100000;  // subsample untuk training BPE (speed)
+static constexpr int  BPE_MIN_PAIR_COUNT   = 3;       // stop kalau best pair < 3
+// [REMOVED] USE_BPE_TOKENIZER — dead flag (tidak ada cabang kode yang baca ini);
+//           tokenizer selalu BPE. Kalau perlu word-level fallback nanti,
+//           implementasikan sebagai cabang di Tokenizer::build_from_sentences.
+
+// [1M-UPGRADE] Sampling for large datasets. 0 = disabled (full dataset).
+// Untuk verifikasi MoE+token-shift: 5K/10K. Untuk training serius: 30K/50K.
+static constexpr int EVAL_SAMPLE_SIZE       = 200;   // 2000 → 200 (10× lebih cepat untuk dataset kecil)
+static constexpr int TRAIN_SAMPLE_PER_EPOCH = 5000;    // sample train (shuffle-based)
+static constexpr int WRONG_SCAN_THRESHOLD   = 100000;  // skip wrong scan if n > this
+
+// [CKPT-AUTO] Auto-save interval in seconds. 0 = disabled.
+// Every N seconds during training (not per epoch), write .bin + ckpt.json.
+// Colab 12h session: 900s (15 min) → ~48 saves per session, safe.
+static constexpr int AUTO_SAVE_INTERVAL_SEC = 900;
+
 static constexpr uint32_t BIN_MAGIC   = 0x53504F4B;
-static constexpr uint32_t BIN_VERSION = 11;  // v5.1-MSP1: +forget/gate/sink/shift (wajib retrain)
+static constexpr uint32_t BIN_VERSION = 12;  // v5.3: byte-level BPE tokenizer (wajib retrain)
 static const char* BIN_PATH   = "spok_weights.bin";
 static const char* VOCAB_PATH = "vocab.json";
 // LayerScale
@@ -75,7 +98,7 @@ static constexpr float LAYERSCALE_INIT = 0.1f;
 // =========================================================
 static constexpr bool  MOE_ENABLE            = true;  // master switch
 static constexpr int   MOE_EXPERTS           = 4;      // N expert (per block)
-static constexpr int   MOE_TOP_K             = 1;      // 1=Switch, 2=GShard (future)
+static constexpr int   MOE_TOP_K             = 2;      // 1=Switch, 2=GShard (future)
 static constexpr float MOE_LOAD_BALANCE_WEIGHT = 0.01f; // alpha LB loss
 static constexpr float MOE_ROUTER_INIT_STD   = 0.02f;  // router W std init
 
@@ -113,7 +136,7 @@ static constexpr bool  MODERN_ENABLE_FORGET     = true;   // M3 FoX decay (pengg
 static constexpr bool  MODERN_ENABLE_SINK       = true;   // M2 learnable sink logit
 static constexpr bool  MODERN_ENABLE_HEADGATE   = true;   // M4 gated attention
 static constexpr bool  MODERN_ENABLE_LOGITGUARD = true;   // M5 final cap + z-loss
-static constexpr bool  MODERN_ENABLE_TOKENSHIFT = false;  // M7 opsional (RWKV time-mix)
+static constexpr bool  MODERN_ENABLE_TOKENSHIFT = true;  // M7 opsional (RWKV time-mix)
 // --- Batas numerik ---------------------------------------
 static constexpr float MODERN_ATTN_LOGIT_CAP    = 30.0f;  // M1 |cap(raw)| < 30
 static constexpr float MODERN_DECAY_MAX         = 30.0f;  // M3 D_ij >= -30
@@ -143,7 +166,9 @@ static constexpr uint32_t MODERN_FEATURE_FLAGS =
     | (MODERN_ENABLE_HEADGATE   ? 0x08u : 0u)
     | (MODERN_ENABLE_LOGITGUARD ? 0x10u : 0u)
     | (MODERN_ENABLE_TOKENSHIFT ? 0x20u : 0u)
-    | (MOE_ENABLE               ? 0x40u : 0u);   // [MOE] BIN tag berubah
+    | (MOE_ENABLE               ? 0x40u : 0u)   // [MOE] BIN tag berubah
+    | ((uint32_t)(MOE_ENABLE ? MOE_TOP_K   : 0) << 8)   // mix top_k
+    | ((uint32_t)(MOE_ENABLE ? MOE_EXPERTS : 0) << 16); // mix experts
 static constexpr uint32_t MODERN_BIN_TAG = 0x4D4F4431u ^ (MODERN_FEATURE_FLAGS * 0x9E3779B9u);
 // --- Guard konsistensi (compile-time) --------------------
 static_assert(DIM % GQA_HEADS == 0, "DIM harus habis dibagi GQA_HEADS");
@@ -167,7 +192,7 @@ static const char* CHECKPOINT_META_PATH = "spok_ckpt.json";   // [CKPT] metadata
 // =========================================================
 // FOLDER DATASET
 // =========================================================
-static const char* DATASET_DIR      = "dataset";
+static const char* DATASET_DIR      = "datasets";
 static constexpr int DATASET_MIN_WORDS = 2;
 static constexpr int DATASET_MAX_WORDS = 128;
 // Token spesial

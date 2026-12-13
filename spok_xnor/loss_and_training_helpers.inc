@@ -161,14 +161,22 @@ static float eval_all(int& correct, int& wrong) {
     correct = 0; wrong = 0;
     int n = dataset_size();
     if (n <= 0) return 0.0f;
-    for (int i = 0; i < n; i++) {
-        // [CKPT] Interrupt check every 32 samples (~160ms for 10K MoE)
-        if ((i & 31) == 0 && g_ctrl_c_pressed) break;
+    printf("[EVAL] eval_all: %d samples...\n", n);
+    auto _t0 = std::chrono::steady_clock::now();
+    // [1M-UPGRADE] sample if too large
+    int step = 1;
+    if (EVAL_SAMPLE_SIZE > 0 && n > EVAL_SAMPLE_SIZE)
+        step = std::max(1, n / EVAL_SAMPLE_SIZE);
+    for (int i = 0; i < n; i += step) {
+        if (g_ctrl_c_pressed) break;
         int total = 0;
         int ok = sample_correct(ds_get(i), total);
         correct += ok; wrong += total - ok;
     }
     int tot = correct + wrong;
+    int _sec = (int)std::chrono::duration_cast<std::chrono::seconds>(
+                   std::chrono::steady_clock::now() - _t0).count();
+    printf("[EVAL] eval_all done: %d correct, %d wrong (%ds)\n", correct, wrong, _sec);
     return (tot > 0) ? (float)correct / tot : 0.0f;
 }
 
@@ -180,8 +188,12 @@ static float eval_range(int& correct, int& wrong, int start_idx, int end_idx) {
     if (start_idx < 0) start_idx = 0;
     if (end_idx < 0 || end_idx > n) end_idx = n;
     if (start_idx >= end_idx) return 0.0f;
-    for (int i = start_idx; i < end_idx; i++) {
-        if (((i - start_idx) & 31) == 0 && g_ctrl_c_pressed) break;
+    int range = end_idx - start_idx;
+    int step = 1;
+    if (EVAL_SAMPLE_SIZE > 0 && range > EVAL_SAMPLE_SIZE)
+        step = std::max(1, range / EVAL_SAMPLE_SIZE);
+    for (int i = start_idx; i < end_idx; i += step) {
+        if (g_ctrl_c_pressed) break;
         int total = 0;
         int ok = sample_correct(ds_get(i), total);
         correct += ok; wrong += total - ok;
@@ -207,9 +219,13 @@ static float compute_epoch_loss_range(int start_idx, int end_idx) {
     if (start_idx < 0) start_idx = 0;
     if (end_idx < 0 || end_idx > n) end_idx = n;
     if (start_idx >= end_idx) return -1.0f;
+    int range = end_idx - start_idx;
+    int step = 1;
+    if (EVAL_SAMPLE_SIZE > 0 && range > EVAL_SAMPLE_SIZE)
+        step = std::max(1, range / EVAL_SAMPLE_SIZE);
     float total = 0.0f; int valid = 0;
-    for (int i = start_idx; i < end_idx; i++) {
-        if (((i - start_idx) & 31) == 0 && g_ctrl_c_pressed) break;
+    for (int i = start_idx; i < end_idx; i += step) {
+        if (g_ctrl_c_pressed) break;
         bool ok = false;
         float ce = sequence_ce_only(ds_get(i), ok);
         if (ok && std::isfinite(ce)) { total += ce; valid++; }
@@ -220,12 +236,20 @@ static float compute_epoch_loss_range(int start_idx, int end_idx) {
 static float compute_epoch_ce_pure() {
     int n = dataset_size();
     if (n <= 0) return 0.0f;
+    printf("[EVAL] compute_epoch_ce_pure: %d samples...\n", n);
+    auto _t0 = std::chrono::steady_clock::now();
+    int step = 1;
+    if (EVAL_SAMPLE_SIZE > 0 && n > EVAL_SAMPLE_SIZE)
+        step = std::max(1, n / EVAL_SAMPLE_SIZE);
     float total = 0.0f; int valid = 0;
-    for (int i = 0; i < n; i++) {
-        if ((i & 31) == 0 && g_ctrl_c_pressed) break;
+    for (int i = 0; i < n; i += step) {
+        if (g_ctrl_c_pressed) break;
         bool ok = false;
         float ce = sequence_ce_only(ds_get(i), ok);
         if (ok && std::isfinite(ce)) { total += ce; valid++; }
     }
+    int _sec = (int)std::chrono::duration_cast<std::chrono::seconds>(
+                   std::chrono::steady_clock::now() - _t0).count();
+    printf("[EVAL] compute_epoch_ce_pure done (%ds)\n", _sec);
     return valid > 0 ? total / valid : 0.0f;
 }

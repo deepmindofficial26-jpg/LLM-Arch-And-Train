@@ -95,147 +95,325 @@ static bool finite_vector(const std::vector<float>& v) {
     return true;
 }
 
+
+// [CKPT] Ctrl+C flag — signal-safe.
+// Dideklarasikan di sini (bukan di checkpoint.inc) karena dipakai oleh
+// loss_and_training_helpers.inc, generation.inc, dan training_statistics.inc
+// yang di-include LEBIH AWAL daripada checkpoint.inc.
+// `sig_atomic_t` tersedia dari <csignal> yang sudah di-include di atas.
+static volatile sig_atomic_t g_ctrl_c_pressed = 0;
+
 // =========================================================
 // TOKENIZER (guarded)
 // =========================================================
+// =========================================================
+// [BPE-UPGRADE] Byte-level BPE Tokenizer
+// =========================================================
+// Base vocab (259):
+//   0..255   = raw byte values (UTF-8 stream)
+//   256      = <pad>
+//   257      = <unk>
+//   258      = <eos>
+// Merged: 259..(259+n_merges)
+//
+// Encode: UTF-8 bytes → iterative merge of most frequent pairs.
+// Decode: token bytes → concat → UTF-8 decode.
+//
+// Backward compat: interface method (encode/decode/tokenize/hash/save/load)
+// sama dengan versi word-level, jadi file lain tidak perlu tahu ini BPE.
 struct Tokenizer {
-    std::unordered_map<std::string, int> word2id;
-    std::vector<std::string> id2word;
-    static constexpr size_t VOCAB_HARD_LIMIT = 500000;  // [MSP2-8]
-    static constexpr size_t TOKENIZE_HARD_LIMIT = 4096;
+    static constexpr size_t VOCAB_HARD_LIMIT   = 2000000;
+    static constexpr size_t TOKENIZE_HARD_LIMIT = 65536;
+    static constexpr int    BASE_SPECIAL       = 260;   // +1 for WB
+    static constexpr int    PAD_ID             = 256;
+    static constexpr int    UNK_ID             = 257;
+    static constexpr int    EOS_ID             = 258;
+    static constexpr int    WORD_BOUNDARY_ID   = 259;   // NEW: space at word start
 
-    void add_word(const std::string& w) {
-        if (w.empty()) return;                                  // guard kosong
-        if (id2word.size() >= VOCAB_HARD_LIMIT) return;         // guard OOM
-        if (word2id.find(w) == word2id.end()) {
-            word2id[w] = (int)id2word.size();
-            id2word.push_back(w);
+    // Merge rules (byte pair → merged_id). merged_id = BASE_SPECIAL + index.
+    std::vector<std::pair<int,int>> merges;
+    std::vector<std::string>        id2bytes;   // byte sequence per token
+    std::unordered_map<uint64_t,int> pair2merged;  // (a<<32|b) -> merged_id
+
+    // For backward compat with code that reads id2word (generation, hash).
+    std::unordered_map<std::string,int> word2id;  // unused for BPE, kept for API
+    std::vector<std::string>            id2word;  // display strings (for hash only)
+
+    int base_vocab = 0;
+    int merged_count = 0;
+
+    void init_base() {
+        id2bytes.clear(); id2bytes.reserve(4096);
+        for (int i = 0; i < 256; i++) id2bytes.push_back(std::string(1, (char)(unsigned char)i));
+        id2bytes.push_back("<pad>");
+        id2bytes.push_back("<unk>");
+        id2bytes.push_back("<eos>");
+        id2bytes.push_back(" ");         // WORD_BOUNDARY_ID represents space
+        merges.clear(); pair2merged.clear();
+        base_vocab = BASE_SPECIAL;
+        merged_count = 0;
+        // id2word for hash() compatibility — represent bytes as display strings
+        id2word.clear();
+        for (int i = 0; i < 256; i++) {
+            char buf[8]; snprintf(buf, sizeof(buf), "b%02X", i);
+            id2word.push_back(buf);
         }
+        id2word.push_back("<pad>");
+        id2word.push_back("<unk>");
+        id2word.push_back("<eos>");
+        id2word.push_back(" ");
     }
 
-    void build_from_corpus() {
-        word2id.clear(); id2word.clear();
-        for (int i = 0; i < NVOCAB; i++) add_word(VOCAB[i]);
-        for (int i = 0; i < RAW_CORPUS_SIZE; i++) {
-            std::istringstream iss(RAW_CORPUS[i]);
-            std::string word;
-            while (iss >> word) {
-                for (auto& c : word) c = std::tolower((unsigned char)c);
-                add_word(word);
+    // -------- Training (byte-level BPE) --------
+    void train_bpe(const std::vector<std::string>& corpus, int target_vocab,
+                   int min_pair_count = BPE_MIN_PAIR_COUNT) {
+        init_base();
+        if ((int)corpus.size() > BPE_TRAIN_SAMPLES) {
+            printf("[BPE] Subsampling corpus %zu → %d for training\n",
+                   corpus.size(), BPE_TRAIN_SAMPLES);
+        }
+        // Convert each line to byte IDs
+        std::vector<std::vector<int>> seqs;
+        seqs.reserve(std::min((int)corpus.size(), BPE_TRAIN_SAMPLES));
+        for (size_t i = 0; i < corpus.size() && (int)seqs.size() < BPE_TRAIN_SAMPLES; i++) {
+            const std::string& s = corpus[i];
+            std::vector<int> seq;
+            seq.reserve(s.size());
+            for (unsigned char c : s) {
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+                    seq.push_back(WORD_BOUNDARY_ID);     // [WB-FIX]
+                else
+                    seq.push_back((int)c);
+            }
+            if (seq.size() >= 2) seqs.push_back(std::move(seq));
+        }
+        if (seqs.empty()) { printf("[BPE] ERROR: no valid lines\n"); return; }
+
+        auto t0 = std::chrono::steady_clock::now();
+        bool interrupted = false;
+        while ((int)id2bytes.size() < target_vocab) {
+            // [SIGINT] Responsif: cek flag setiap iterasi merge (≤2 detik delay)
+            if (g_ctrl_c_pressed) { interrupted = true; break; }
+            // Count pairs
+            std::unordered_map<uint64_t,int> counts;
+            counts.reserve(1 << 16);
+            for (size_t si = 0; si < seqs.size(); si++) {
+                if ((si & 1023) == 0 && g_ctrl_c_pressed) { interrupted = true; break; }
+                const auto& seq = seqs[si];
+                for (size_t i = 0; i + 1 < seq.size(); i++) {
+                    uint64_t k = ((uint64_t)(uint32_t)seq[i] << 32) | (uint32_t)seq[i+1];
+                    counts[k]++;
+                }
+            }
+            if (interrupted) break;
+            // Find best pair
+            uint64_t best_key = 0; int best_count = 0;
+            for (const auto& kv : counts) if (kv.second > best_count) { best_count = kv.second; best_key = kv.first; }
+            if (best_count < min_pair_count) break;
+            int a = (int)(best_key >> 32);
+            int b = (int)(best_key & 0xFFFFFFFFu);
+            int new_id = (int)id2bytes.size();
+            merges.push_back({a, b});
+            pair2merged[best_key] = new_id;
+            std::string bytes = id2bytes[a] + id2bytes[b];
+            id2bytes.push_back(bytes);
+            id2word.push_back(bytes);   // display string for hash
+            // Apply merge in all sequences
+            for (auto& seq : seqs) {
+                std::vector<int> out; out.reserve(seq.size());
+                for (size_t i = 0; i < seq.size(); ) {
+                    if (i + 1 < seq.size() && seq[i] == a && seq[i+1] == b) {
+                        out.push_back(new_id); i += 2;
+                    } else { out.push_back(seq[i]); i++; }
+                }
+                seq = std::move(out);
+            }
+            merged_count++;
+            if ((merged_count & 255) == 0) {
+                auto t1 = std::chrono::steady_clock::now();
+                int sec = (int)std::chrono::duration_cast<std::chrono::seconds>(t1 - t0).count();
+                printf("[BPE] merges=%d vocab=%zu best_pair_count=%d elapsed=%ds\n",
+                       merged_count, id2bytes.size(), best_count, sec);
             }
         }
-    }
-
-    void build_from_sentences(const std::vector<std::vector<std::string>>& sentences) {
-        word2id.clear(); id2word.clear();
-        add_word(PAD_TOKEN);
-        add_word(UNK_TOKEN);
-        add_word(EOS_TOKEN);
-        for (const auto& s : sentences)
-            for (const auto& w : s)
-                add_word(w);
-    }
-
-    int encode(const std::string& word) const {
-        auto it = word2id.find(word);
-        return (it != word2id.end()) ? it->second : 1;
-    }
-
-    std::string decode(int id) const {
-        return (id >= 0 && id < (int)id2word.size()) ? id2word[id] : "<unk>";
-    }
-
-    std::vector<int> tokenize(const std::string& text) const {
-        std::vector<int> ids;
-        ids.reserve(std::min((size_t)64, TOKENIZE_HARD_LIMIT)); // [MSP2-8]
-        std::istringstream iss(text);
-        std::string word;
-        while (iss >> word) {
-            if (ids.size() >= TOKENIZE_HARD_LIMIT) break;        // guard panjang
-            for (auto& c : word) c = std::tolower((unsigned char)c);
-            ids.push_back(encode(word));
+        auto t1 = std::chrono::steady_clock::now();
+        int sec = (int)std::chrono::duration_cast<std::chrono::seconds>(t1 - t0).count();
+        if (interrupted) {
+            printf("[BPE] INTERRUPTED — vocab=%zu (base=%d + merges=%d) after %ds\n",
+                   id2bytes.size(), BASE_SPECIAL, merged_count, sec);
+        } else {
+            printf("[BPE] Training DONE: vocab=%zu (base=%d + merges=%d) in %ds\n",
+                   id2bytes.size(), BASE_SPECIAL, merged_count, sec);
         }
+    }
+
+    // -------- Encode: bytes → merges --------
+    std::vector<int> encode_bytes(const std::vector<int>& bytes) const {
+        std::vector<int> seq = bytes;
+        // Iteratively apply merges (naive: scan until no more)
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            std::vector<int> out; out.reserve(seq.size());
+            for (size_t i = 0; i < seq.size(); ) {
+                if (i + 1 < seq.size()) {
+                    uint64_t k = ((uint64_t)(uint32_t)seq[i] << 32) | (uint32_t)seq[i+1];
+                    auto it = pair2merged.find(k);
+                    if (it != pair2merged.end()) {
+                        out.push_back(it->second); i += 2; changed = true; continue;
+                    }
+                }
+                out.push_back(seq[i]); i++;
+            }
+            seq = std::move(out);
+        }
+        return seq;
+    }
+
+    // -------- Legacy API: encode(string) → ids --------
+    std::vector<int> tokenize(const std::string& text) const {
+        std::vector<int> bytes;
+        bytes.reserve(text.size());
+        for (unsigned char c : text) {
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+                bytes.push_back(WORD_BOUNDARY_ID);       // [WB-FIX]
+            else
+                bytes.push_back((int)c);
+        }
+        std::vector<int> ids = encode_bytes(bytes);
+        if (ids.empty()) ids.push_back(UNK_ID);
         return ids;
     }
 
+    // Legacy single-word encode (used by dataset.inc word-level path, unused in BPE mode)
+    int encode(const std::string& word) const {
+        auto ids = tokenize(word);
+        return ids.empty() ? UNK_ID : ids[0];
+    }
+
+    // Legacy per-id decode — returns byte sequence (may be invalid UTF-8 mid-token).
+    // For full text, use decode_sequence(ids).
+    std::string decode(int id) const {
+        if (id >= 0 && id < (int)id2bytes.size()) return id2bytes[id];
+        return "";
+    }
+
+    // Concat byte sequences then UTF-8 decode (replaces invalid with U+FFFD)
+    std::string decode_sequence(const std::vector<int>& ids) const {
+        std::string bytes;
+        for (int id : ids) {
+            if (id == WORD_BOUNDARY_ID) {
+                bytes += ' ';                             // [WB-FIX]
+            } else if (id >= 0 && id < (int)id2bytes.size()) {
+                bytes += id2bytes[id];
+            } else {
+                bytes += '\xEF'; bytes += '\xBF'; bytes += '\xBD';
+            }
+        }
+        return utf8_clean(bytes);
+    }
+
+    static std::string utf8_clean(const std::string& in) {
+        std::string out; out.reserve(in.size());
+        size_t i = 0;
+        while (i < in.size()) {
+            unsigned char c = (unsigned char)in[i];
+            int len = (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
+            if (i + len > in.size()) { out += "\xEF\xBF\xBD"; break; }
+            bool ok = true;
+            for (int k = 1; k < len; k++) {
+                if (((unsigned char)in[i+k] & 0xC0) != 0x80) { ok = false; break; }
+            }
+            if (ok) { out.append(in, i, len); i += len; }
+            else { out += "\xEF\xBF\xBD"; i++; }
+        }
+        return out;
+    }
+
+    // -------- build_from_corpus / build_from_sentences (training entry) --------
+    void build_from_corpus() {
+        std::vector<std::string> corpus;
+        for (int i = 0; i < RAW_CORPUS_SIZE; i++) corpus.push_back(RAW_CORPUS[i]);
+        train_bpe(corpus, BPE_TARGET_VOCAB);
+    }
+
+    void build_from_sentences(const std::vector<std::vector<std::string>>& sentences) {
+        std::vector<std::string> corpus;
+        corpus.reserve(sentences.size());
+        for (const auto& s : sentences) {
+            std::string line;
+            for (const auto& w : s) { if (!line.empty()) line += ' '; line += w; }
+            corpus.push_back(line);
+        }
+        train_bpe(corpus, BPE_TARGET_VOCAB);
+    }
+
+    // -------- Hash (for serialization integrity) --------
     uint32_t hash() const {
         uint32_t h = 2166136261u;
-        for (const auto& w : id2word) {
-            for (unsigned char c : w) { h ^= c; h *= 16777619u; }
-            h ^= (unsigned char)'\n'; h *= 16777619u;
-        }
+        auto mix = [&](uint32_t v) { h ^= v; h *= 16777619u; };
+        mix((uint32_t)base_vocab); mix((uint32_t)merged_count);
+        for (const auto& m : merges) { mix((uint32_t)m.first); mix((uint32_t)m.second); }
         return h;
     }
 
+    // -------- Save / Load (JSON v3) --------
     bool save(const char* path) const {
         if (!path) return false;
-        std::ofstream f(path);
-        if (!f.is_open()) return false;
-        f << "{\n  \"version\": 2,\n  \"size\": " << id2word.size() << ",\n  \"words\": {\n";
-        for (size_t i = 0; i < id2word.size(); i++) {
-            f << "    \"" << id2word[i] << "\": " << i;
-            if (i + 1 < id2word.size()) f << ",";
-            f << "\n";
+        FILE* f = fopen(path, "w"); if (!f) return false;
+        fprintf(f, "{\n  \"version\": 3,\n  \"type\": \"bpe_byte\",\n");
+        fprintf(f, "  \"base\": %d,\n  \"merges\": [\n", BASE_SPECIAL);
+        for (size_t i = 0; i < merges.size(); i++) {
+            fprintf(f, "    [%d,%d]%s\n", merges[i].first, merges[i].second,
+                    (i + 1 < merges.size()) ? "," : "");
         }
-        f << "  }\n}\n";
+        fprintf(f, "  ]\n}\n");
+        fclose(f);
         return true;
     }
 
-    bool parse(const std::string& text, bool canonical_check) {
-        word2id.clear(); id2word.clear();
-        std::istringstream f(text);
-        std::string line; bool in_words = false;
-        while (std::getline(f, line)) {
-            size_t st = line.find_first_not_of(" \t");
-            if (st == std::string::npos) continue;
-            line = line.substr(st);
-            if (line.find("\"words\"") != std::string::npos) { in_words = true; continue; }
-            if (in_words && !line.empty() && line[0] == '"') {
-                size_t colon = line.find(':');
-                if (colon != std::string::npos && colon >= 2) {
-                    std::string word = line.substr(1, colon - 2);
-                    int id = -1;
-                    try { id = std::stoi(line.substr(colon + 1)); } // [MSP2-8] try/catch
-                    catch (...) { word2id.clear(); id2word.clear(); return false; }
-                    if (id < 0 || (size_t)id > VOCAB_HARD_LIMIT) {     // guard besar
-                        word2id.clear(); id2word.clear(); return false;
-                    }
-                    word2id[word] = id;
-                    if (id >= (int)id2word.size()) id2word.resize(id + 1);
-                    id2word[id] = word;
-                }
-            }
-            if (!line.empty() && line[0] == '}' && in_words) break;
-        }
-        if (id2word.empty()) return false;
-        if (word2id.find(EOS_TOKEN) == word2id.end()) {
-            word2id.clear(); id2word.clear(); return false;
-        }
-        if (canonical_check) {
-            int check_n = std::min((int)id2word.size(), NVOCAB);
-            for (int i = 0; i < check_n; i++) {
-                if (id2word[i] != VOCAB[i]) { word2id.clear(); id2word.clear(); return false; }
-            }
-        } else {
-            if (id2word.size() < 3 || id2word[0] != PAD_TOKEN || id2word[1] != UNK_TOKEN) {
-                word2id.clear(); id2word.clear(); return false;
-            }
-        }
-        // sanity: tidak boleh ada string kosong di dalam id2word (selain yang sah)
-        for (size_t i = 0; i < id2word.size(); i++)
-            if (id2word[i].empty() && i >= 3) { word2id.clear(); id2word.clear(); return false; }
-        return true;
-    }
-
-    bool load(const char* path, bool canonical_check = true) {
+    bool load(const char* path, bool /*canonical_check*/ = false) {
         if (!path) return false;
-        std::ifstream f(path);
-        if (!f.is_open()) return false;
+        std::ifstream f(path); if (!f.is_open()) return false;
         std::stringstream ss; ss << f.rdbuf();
-        return parse(ss.str(), canonical_check);
+        return load_memory(ss.str());
     }
 
-    bool load_memory(const std::string& json) { return parse(json, false); }
+    bool load_memory(const std::string& json) {
+        init_base();
+        // Simple parse: find "merges": [ then read [a,b] pairs
+        auto mpos = json.find("\"merges\":");
+        if (mpos == std::string::npos) return false;
+        mpos = json.find('[', mpos + 10);
+        if (mpos == std::string::npos) return false;
+        // Skip the outer [
+        mpos++;
+        while (mpos < json.size()) {
+            auto lb = json.find('[', mpos);
+            if (lb == std::string::npos) break;
+            auto comma = json.find(',', lb);
+            auto rb = json.find(']', lb);
+            if (comma == std::string::npos || rb == std::string::npos) break;
+            int a = std::atoi(json.c_str() + lb + 1);
+            int b = std::atoi(json.c_str() + comma + 1);
+            if (a < 0 || a >= (int)id2bytes.size()) return false;
+            if (b < 0 || b >= (int)id2bytes.size()) return false;
+            int new_id = (int)id2bytes.size();
+            merges.push_back({a, b});
+            pair2merged[((uint64_t)(uint32_t)a << 32) | (uint32_t)b] = new_id;
+            std::string bytes = id2bytes[a] + id2bytes[b];
+            id2bytes.push_back(bytes);
+            id2word.push_back(bytes);
+            merged_count++;
+            mpos = rb + 1;
+            // Stop if outer ] reached
+            auto next_nonspace = json.find_first_not_of(" \t\n\r,", mpos);
+            if (next_nonspace != std::string::npos && json[next_nonspace] == ']') break;
+        }
+        printf("[BPE] Loaded vocab: base=%d merges=%d total=%zu\n",
+               BASE_SPECIAL, merged_count, id2bytes.size());
+        return true;
+    }
 };
 
 static Tokenizer g_tokenizer;

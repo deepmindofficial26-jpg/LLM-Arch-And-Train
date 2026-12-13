@@ -25,12 +25,13 @@
 #include <unistd.h>   // write()
 
 // [CKPT] Ctrl+C flag — signal-safe
-static volatile sig_atomic_t g_ctrl_c_pressed = 0;
+// (definisi dipindah ke engine_setup_and_tokenizer.inc agar tersedia
+//  sebelum .inc lain yang di-include lebih awal — lihat file tersebut.)
 
 static void _spok_sigint_handler(int sig) {
     (void)sig;
     g_ctrl_c_pressed = 1;
-    const char msg[] = "\n[SIGINT] Ctrl+C — akan save di akhir epoch berjalan...\n";
+    const char msg[] = "\n[SIGINT] Ctrl+C — menghentikan operasi berjalan...\n";
     ssize_t _ = write(STDERR_FILENO, msg, sizeof(msg) - 1);
     (void)_;
 }

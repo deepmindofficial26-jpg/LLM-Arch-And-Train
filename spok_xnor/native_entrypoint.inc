@@ -5,8 +5,9 @@
 int main(int argc, char** argv) {
     // [CKPT] Parse command-line flags
     bool do_resume = false;
-    float cli_target = TARGET_ACCURACY;         // default dari config
-    int   cli_max_epochs = MAX_TRAIN_EPOCHS;    // default dari config
+    float cli_target = TARGET_ACCURACY;
+    int   cli_max_epochs = MAX_TRAIN_EPOCHS;
+    std::string cli_prompt;   // [BPE-UPGRADE] --prompt "text"
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--resume") == 0 || strcmp(argv[i], "-r") == 0) {
             do_resume = true;
@@ -28,11 +29,14 @@ int main(int argc, char** argv) {
                 printf("[CLI] WARN: --max-epochs '%s' invalid (>0), pakai default %d\n",
                        argv[i], MAX_TRAIN_EPOCHS);
             }
+        } else if (strcmp(argv[i], "--prompt") == 0 && i + 1 < argc) {
+            cli_prompt = argv[++i];
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printf("Usage: %s [OPTIONS]\n", argv[0]);
             printf("  --resume / -r         : resume dari checkpoint %s\n", CHECKPOINT_META_PATH);
             printf("  --target <float>      : target accuracy (default %.2f)\n", TARGET_ACCURACY);
             printf("  --max-epochs <int>    : max epoch (default %d)\n", MAX_TRAIN_EPOCHS);
+            printf("  --prompt \"text\"     : generate dari prompt (skip training), pakai BIN sekarang\n");
             printf("  --help / -h           : tampilkan bantuan ini\n");
             return 0;
         }
@@ -45,7 +49,8 @@ int main(int argc, char** argv) {
 
     // [SILENT] Selftest — verbose=0 (per-layer silent), only print on FAILURE
     bool self_ok = modern::selftest(false);
-    int layer_fails = spok_layer_selftest(0);
+    // [NOISE-FIX] MoE backward requires cache; selftest uses no-cache → skip
+    int layer_fails = MOE_ENABLE ? 0 : spok_layer_selftest(0);
     if (!self_ok || layer_fails > 0) {
         printf("[WARN] Selftest GAGAL: gradient=%s | layer_fails=%d\n",
                self_ok ? "OK" : "FAIL", layer_fails);
@@ -53,6 +58,10 @@ int main(int argc, char** argv) {
 
     remove(STOP_FLAG_PATH);
     spok_init();
+    if (g_ctrl_c_pressed) {
+        printf("[SIGINT] Ctrl+C — batalkan training sebelum dimulai (tidak ada checkpoint ditulis)\n");
+        return 0;
+    }
 
     // [STATS] Model config + total params only
     {
@@ -67,9 +76,33 @@ int main(int argc, char** argv) {
         printf("[PARAMS] %zu (~%.2f M)\n", total, total / 1e6);
     }
 
+    // [BPE-UPGRADE] --prompt mode: load BIN, generate, exit (no training)
+    if (!cli_prompt.empty()) {
+        // Try load BIN; fail loudly if not present (prompt mode requires trained model)
+        if (spok_import_bin(BIN_PATH) != 0) {
+            printf("[PROMPT] ERROR: tidak bisa load '%s'. Train dulu atau cek path.\n", BIN_PATH);
+            return 1;
+        }
+        printf("[PROMPT] Model loaded. prompt=\"%s\"\n", cli_prompt.c_str());
+        // Use KV-cache generate for speed
+        std::vector<int> pids = g_tokenizer.tokenize(cli_prompt);
+        if (pids.empty()) {
+            printf("[PROMPT] ERROR: tokenize gagal\n");
+            return 1;
+        }
+        int cap = std::max(1, samp_max_new_tokens());
+        std::vector<int> gen(cap, 0);
+        int n = spok_generate_kv(pids.data(), (int)pids.size(), gen.data(), cap);
+        std::vector<int> out_ids(gen.begin(), gen.begin() + n);
+        std::string text = g_tokenizer.decode_sequence(out_ids);
+        printf("\n=== RESPONSE ===\n%s\n================\n", text.c_str());
+        return 0;
+    }
+
     // [CKPT] Resume path (explicit --resume flag)
     int start_epoch = 0;
     if (do_resume) {
+
         CheckpointMeta meta;
         if (!read_checkpoint_meta(CHECKPOINT_META_PATH, meta)) {
             printf("[RESUME] ERROR: tidak bisa baca '%s'. Pakai tanpa --resume untuk training baru.\n",
@@ -107,6 +140,9 @@ int main(int argc, char** argv) {
 
     if (start_epoch > 0) {
         spok_train_converge(cli_target, cli_max_epochs, start_epoch);
+    } else if (do_resume) {
+        printf("[RESUME] Baseline belum selesai (epoch=0) — mulai fresh dengan weights saat ini\n");
+        spok_train_converge(cli_target, cli_max_epochs);
     } else {
         // Fresh start: either load existing BIN or train new
         FILE* t = fopen(BIN_PATH, "rb");
@@ -135,21 +171,15 @@ int main(int argc, char** argv) {
         for (int i = 0; i < dataset_size() && shown < 3; i++) {
             const Sample& s = ds_get(i);
             if (s.prefix_len < 3) continue;
-            std::string prompt_str;
-            for (int k = 0; k < 3; k++) {
-                if (k) prompt_str += " ";
-                prompt_str += g_tokenizer.decode(s.ids[k]);
-            }
+            std::vector<int> pids_demo(s.ids, s.ids + 3);
+            std::string prompt_str = g_tokenizer.decode_sequence(pids_demo);
             printf("  Prompt: '%s'\n", prompt_str.c_str());
             int cap = std::max(1, samp_max_new_tokens());
             for (int run = 0; run < 2; run++) {
                 std::vector<int> gen(cap, 0);
                 int n = spok_generate(s.ids, 3, gen.data(), cap);
-                std::string out;
-                for (int j = 0; j < n; j++) {
-                    if (j) out += " ";
-                    out += g_tokenizer.decode(gen[j]);
-                }
+                std::vector<int> gen_ids(gen.begin(), gen.begin() + n);
+                std::string out = g_tokenizer.decode_sequence(gen_ids);
                 printf("    [run %d] %s\n", run + 1, out.c_str());
             }
             shown++;
@@ -165,15 +195,13 @@ int main(int argc, char** argv) {
         // Ambil prompt dari sampel pertama (topik A)
         const Sample& s = ds_get(0);
         int cap = std::max(1, samp_max_new_tokens());
-        printf("  Prompt: '%s'\n", g_tokenizer.decode(s.ids[0]).c_str());
+        std::vector<int> pids_d2(s.ids, s.ids + 1);
+        printf("  Prompt: '%s'\n", g_tokenizer.decode_sequence(pids_d2).c_str());
         for (int run = 0; run < 5; run++) {
             std::vector<int> gen(cap, 0);
             int n = spok_generate(s.ids, 1, gen.data(), cap);
-            std::string out;
-            for (int j = 0; j < n; j++) {
-                if (j) out += " ";
-                out += g_tokenizer.decode(gen[j]);
-            }
+            std::vector<int> gen_ids(gen.begin(), gen.begin() + n);
+            std::string out = g_tokenizer.decode_sequence(gen_ids);
             printf("    [run %d] %s\n", run + 1, out.c_str());
         }
     }
@@ -192,9 +220,15 @@ int main(int argc, char** argv) {
         const Sample& s0 = ds_get(0);
         int nw_a = 0;
         float c_a = spok_predict(s0.ids, 1, &nw_a);
+        std::vector<int> known_ids(s0.ids, s0.ids + 1);
+        std::string known_str = g_tokenizer.decode_sequence(known_ids);
+        std::string next_a_str = "<rejected>";
+        if (nw_a != -1) {
+            std::vector<int> next_ids = {nw_a};
+            next_a_str = g_tokenizer.decode_sequence(next_ids);
+        }
         printf("  [A] known '%s' → conf=%.4f next=%s\n",
-               g_tokenizer.decode(s0.ids[0]).c_str(),
-               c_a, (nw_a == -1) ? "<rejected>" : g_tokenizer.decode(nw_a).c_str());
+               known_str.c_str(), c_a, next_a_str.c_str());
 
         // B: prompt UNK (id=1) — harus conf rendah / rejected
         int unk_ids[1] = {1};

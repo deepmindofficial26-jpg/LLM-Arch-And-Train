@@ -9,14 +9,18 @@ struct KVCacheLayer {
     std::vector<float> k;      // (MAXLEN * dim) post-rope post-QK-norm
     std::vector<float> v;      // (MAXLEN * dim)
     std::vector<float> csum;   // (heads * MAXLEN) cumsum log-sigmoid forget
+    std::vector<float> n1_prev;   // [TOKENSHIFT] n1 dari token sebelumnya
+    bool has_n1_prev = false;
     int len = 0;
     void init(int d, int h, int max_len) {
         k.assign((size_t)max_len * d, 0.0f);
         v.assign((size_t)max_len * d, 0.0f);
         csum.assign((size_t)h * max_len, 0.0f);
+        n1_prev.assign(d, 0.0f);
+        has_n1_prev = false;
         len = 0;
     }
-    void reset() { len = 0; }
+    void reset() { len = 0; has_n1_prev = false; }
 };
 
 struct KVCache {
@@ -41,10 +45,8 @@ static KVCache g_kv_cache;
 // =========================================================
 static bool kv_forward_one_token(int token_id, std::vector<float>& out_logits) {
     if (!MODERN_ENABLE) return false;
-    // [GUARD 1] MoE tidak kompatibel dengan KV cache (mode eksperimen)
-    if (MOE_ENABLE) return false;
-    // [GUARD 2] Token-shift butuh x_{t-1} cache yang belum diimplementasi
-    if (MODERN_ENABLE_TOKENSHIFT) return false;
+    // [MOE] Kompatibel via forward_no_cache (top-K aware)
+    // [TOKENSHIFT] Didukung via KVCacheLayer::n1_prev
     if (!g_kv_cache.valid || g_kv_cache.seq_len >= MAXLEN) return false;
     if (g_model.vocab_size <= 0 || g_model.dim <= 0) return false;
 
@@ -98,11 +100,28 @@ static bool kv_forward_one_token(int token_id, std::vector<float>& out_logits) {
                 gval[d] = MODERN_GATE_SCALE * modern::msigmoid(zg[d]);
         }
 
-        // 2e. QKV projection
+        // 2e. QKV projection — token-shift via akses langsung shift.mu
+        //     Konsisten dengan training: y_t = μ·n1_t + (1-μ)·n1_{t-1}, n1_{-1}=0
+        //     Forgetting & gate tetap dari n1 unshifted (sesuai desain AttentionKit).
         std::vector<float> q(D, 0.0f), k_new(D, 0.0f), v_new(D, 0.0f);
-        A.q_proj.forward(n1.data(), q.data());
-        A.k_proj.forward(n1.data(), k_new.data());
-        A.v_proj.forward(n1.data(), v_new.data());
+        std::vector<float> n1_for_qkv;
+        const float* xp_attn = n1.data();
+        if (A.kit.use_shift) {
+            A.kit.shift.refresh_mu();   // idempoten — mu = sigmoid(th), aman per-token
+            n1_for_qkv.resize(D);
+            for (int d = 0; d < D; d++) {
+                float prev = C.has_n1_prev ? C.n1_prev[d] : 0.0f;
+                float m = A.kit.shift.mu[d];
+                n1_for_qkv[d] = m * n1[d] + (1.0f - m) * prev;
+            }
+            xp_attn = n1_for_qkv.data();
+            std::copy(n1.begin(), n1.end(), C.n1_prev.begin());
+            C.has_n1_prev = true;
+        }
+        A.q_proj.forward(xp_attn, q.data());
+        A.k_proj.forward(xp_attn, k_new.data());
+        A.v_proj.forward(xp_attn, v_new.data());
+
 
         // 2f. RoPE di posisi t
         A._ensure_rope_cache(t + 1);
@@ -200,12 +219,16 @@ static bool kv_forward_one_token(int token_id, std::vector<float>& out_logits) {
         std::vector<float> res(D, 0.0f);
         for (int d = 0; d < D; d++) res[d] = x[d] + B.attn_scale[d] * attn_out[d];
 
-        // 2m. FFN
+        // 2m. FFN (dense atau MoE top-K, via forward_no_cache)
         std::vector<float> n2(D, 0.0f);
         B.ln2.forward(res.data(), n2.data());
         std::vector<float> fo(D, 0.0f);
-        std::vector<float> hid(std::max(1, B.ffn.fc1.out_dim));
-        B.ffn.forward(n2.data(), fo.data(), hid);
+        if (MOE_ENABLE) {
+            B.moe_ffn.forward_no_cache(n2.data(), 1, fo.data());
+        } else {
+            std::vector<float> hid(std::max(1, B.ffn.fc1.out_dim));
+            B.ffn.forward(n2.data(), fo.data(), hid);
+        }
         for (int d = 0; d < D; d++) x[d] = res[d] + B.ffn_scale[d] * fo[d];
 
         C.len = t + 1;
@@ -309,9 +332,17 @@ EXPORT int spok_generate_kv(const int* prompt_ids, int prompt_len,
                     if (new_sum > 0)
                         for (int v = 0; v < V; v++) probs[v] /= new_sum;
                 }
-                uint32_t seed = 12345u;
+                // [FIX] Non-deterministic seed: per-call counter + wall-clock
+                // entropy + context hash + step. Sama seperti spok_generate.
+                static uint32_t s_kv_call_counter = 0;
+                uint32_t call_id = s_kv_call_counter++;
+                uint32_t entropy = (uint32_t)std::chrono::steady_clock::now()
+                                       .time_since_epoch().count();
+                uint32_t seed = 0x1234ABCDu;
                 for (int id : seen) seed = seed * 31u + (uint32_t)id;
                 seed ^= (uint32_t)(step * 7777);
+                seed ^= call_id * 2654435761u;
+                seed ^= entropy;
                 std::mt19937 sampler(seed);
                 std::uniform_real_distribution<float> uni(0.0f, 1.0f);
                 float r = uni(sampler);

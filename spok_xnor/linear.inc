@@ -38,6 +38,7 @@ struct Linear {
             for (int o = 0; o < out_dim; o++) out[o] = 0.0f;
             return;
         }
+        #pragma omp parallel for schedule(static) if(out_dim > 64)
         for (int o = 0; o < out_dim; o++) {
             float s = bias[o]; const float* wr = &w[(size_t)o * in_dim];
             for (int i = 0; i < in_dim; i++) s += wr[i] * x[i];
@@ -56,17 +57,28 @@ struct Linear {
         }
         if (gi) std::fill(gi, gi + in_dim, 0.0f);
 
+        #pragma omp parallel for schedule(static) if(out_dim > 64)
         for (int o = 0; o < out_dim; o++) {
             float g = go[o];
             if (!grad_ok(g)) continue;
             const float* wr = &w[(size_t)o * in_dim];
             float* gr = &g_w[(size_t)o * in_dim];
             for (int i = 0; i < in_dim; i++) {
-                if (gi) gi[i] += g * wr[i];
                 float grad = g * x[i];
                 if (grad_ok(grad)) gr[i] += grad;
             }
             if (grad_ok(g)) g_b[o] += g;
+        }
+
+        // [OMP] Separate pass for gi — accumulated with lock-free atomic
+        // (or leave serial if gi == nullptr, which is common for LM head).
+        if (gi) {
+            for (int o = 0; o < out_dim; o++) {
+                float g = go[o];
+                if (!grad_ok(g)) continue;
+                const float* wr = &w[(size_t)o * in_dim];
+                for (int i = 0; i < in_dim; i++) gi[i] += g * wr[i];
+            }
         }
     }
 

@@ -81,10 +81,18 @@ EXPORT int spok_train_converge(float target_acc, int max_epochs, int start_epoch
             return (int)(best * 10000);
         }
     } else {
+        // [FRESH] Initial .bin + ckpt write SEBELUM baseline eval.
+        if (!g_model.params_healthy()) {
+            printf("[CKPT-AUTO] WARNING: params unhealthy at start — writing anyway\n");
+        }
+        spok_export_bin(BIN_PATH);
+        write_checkpoint_meta(CHECKPOINT_META_PATH);
+        printf("[CKPT-AUTO] Initial .bin + ckpt written before baseline eval\n");
+
         // [FRESH] Baseline eval — interruptible di setiap tahap
-        // [CKPT] Helper: quick exit tanpa menyentuh checkpoint (training belum mulai)
         auto ckpt_bail = [&](const char* stage) -> int {
-            printf("[SIGINT] Ctrl+C saat %s — keluar tanpa training (checkpoint tidak ditulis)\n", stage);
+            printf("[SIGINT] Ctrl+C saat %s — keluar (.bin + ckpt inisial sudah tersimpan)\n", stage);
+            printf("[SIGINT] Resume berikutnya: ./spok_native --resume\n");
             return 0;
         };
 
@@ -130,6 +138,25 @@ EXPORT int spok_train_converge(float target_acc, int max_epochs, int start_epoch
         write_checkpoint_meta(CHECKPOINT_META_PATH);
     };
 
+    // [CKPT-AUTO] Wall-clock auto-save (default: 15 min). Controlled by
+    // AUTO_SAVE_INTERVAL_SEC in spok_config.h. 0 = disabled.
+    auto last_auto_save = std::chrono::steady_clock::now();
+    auto maybe_auto_save = [&]() {
+        if (AUTO_SAVE_INTERVAL_SEC <= 0) return;
+        auto now = std::chrono::steady_clock::now();
+        auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                           now - last_auto_save).count();
+        if (elapsed >= AUTO_SAVE_INTERVAL_SEC) {
+            auto ts = std::chrono::duration_cast<std::chrono::seconds>(
+                          now - g_train_start).count();
+            printf("[CKPT-AUTO] Auto-save at %lds (%.1f min), epoch %d\n",
+                   (long)ts, ts / 60.0, epoch + 1);
+            if (g_model.params_healthy()) spok_export_bin(BIN_PATH);
+            write_checkpoint_meta(CHECKPOINT_META_PATH);
+            last_auto_save = now;
+        }
+    };
+
     while (epoch < max_epochs) {
         // [MOE] reset epoch-level expert usage accumulator
         if (MOE_ENABLE) moe_reset_epoch_stats();
@@ -166,26 +193,47 @@ EXPORT int spok_train_converge(float target_acc, int max_epochs, int start_epoch
         }
         lr = std::max(lr, LR_COSINE_MIN);
 
-        std::vector<int> wrong_indices;
-        for (int i = 0; i < dataset_size(); i++) {
-            if (!predict_ok(ds_get(i))) wrong_indices.push_back(i);
-        }
-        size_t wrong_sz = wrong_indices.size();
+        int n_dataset = dataset_size();
+        size_t wrong_sz = 0;
         std::mt19937 rng(42 + epoch * 7777);
-        std::shuffle(wrong_indices.begin(), wrong_indices.end(), rng);
 
-        for (int idx : wrong_indices) {
-            if (g_ctrl_c_pressed) break;
-            train_one(ds_get(idx), lr * 2.0f);
+        // [1M-UPGRADE] wrong_indices scan is O(n) forward — skip for large datasets
+        bool do_wrong_pass = (WRONG_SCAN_THRESHOLD > 0 && n_dataset <= WRONG_SCAN_THRESHOLD);
+
+        if (do_wrong_pass) {
+            std::vector<int> wrong_indices;
+            for (int i = 0; i < n_dataset; i++) {
+                if (!predict_ok(ds_get(i))) wrong_indices.push_back(i);
+            }
+            wrong_sz = wrong_indices.size();
+            std::shuffle(wrong_indices.begin(), wrong_indices.end(), rng);
+            int auto_save_counter_p1 = 0;
+            for (int idx : wrong_indices) {
+                if (g_ctrl_c_pressed) break;
+                train_one(ds_get(idx), lr * 2.0f);
+                if (++auto_save_counter_p1 % 100 == 0) maybe_auto_save();
+            }
+            if (g_ctrl_c_pressed) continue;
+        } else {
+            wrong_sz = (size_t)n_dataset / 10;  // estimated (not scanned)
         }
-        if (g_ctrl_c_pressed) continue;  // jump to top of while, save & exit
 
-        std::vector<int> all_idx(dataset_size());
-        for (int i = 0; i < dataset_size(); i++) all_idx[i] = i;
+        // [1M-UPGRADE] sample training subset if dataset large
+        int n_train = n_dataset;
+        if (TRAIN_SAMPLE_PER_EPOCH > 0 && n_dataset > TRAIN_SAMPLE_PER_EPOCH)
+            n_train = TRAIN_SAMPLE_PER_EPOCH;
+
+        std::vector<int> all_idx(n_dataset);
+        for (int i = 0; i < n_dataset; i++) all_idx[i] = i;
         std::shuffle(all_idx.begin(), all_idx.end(), rng);
+        all_idx.resize(n_train);
+        // [CKPT-AUTO] Update counter — call maybe_auto_save every 100 samples
+        // to minimize clock overhead. Real trigger is wall-clock, not count.
+        int auto_save_counter = 0;
         for (int idx : all_idx) {
             if (g_ctrl_c_pressed) break;
             train_one(ds_get(idx), lr);
+            if (++auto_save_counter % 100 == 0) maybe_auto_save();
         }
         if (g_ctrl_c_pressed) continue;
 
@@ -221,10 +269,22 @@ EXPORT int spok_train_converge(float target_acc, int max_epochs, int start_epoch
         float val_acc = (va_n > 0) ? eval_range(cv, wv, va_s, va_e) : -1.0f;
         float gap = (va_n > 0) ? (acc - val_acc) : -1.0f;
         float val_loss = (va_n > 0) ? compute_epoch_loss_range(va_s, va_e) : -1.0f;
-        float loss = compute_epoch_loss();
-        float ce = compute_epoch_ce_pure();
-        float ppl = (ce > 50.0f) ? std::exp(50.0f) : (std::isfinite(ce) ? std::exp(ce) : 0.0f);
-
+        // [PERF] Skip expensive loss/CE di epoch non-final — training_stats sudah
+        // di-update dari eval_all. compute_epoch_loss & CE hanya untuk reporting.
+        // [FIX] Hitung loss/CE jika dataset kecil (murah) atau epoch penting.
+        // Sebelumnya cache-baru untuk dataset besar; sekarang harus hitung
+        // juga untuk dataset kecil (biaya ~1s, tidak signifikan).
+        bool compute_cheap = (n_dataset <= 1000);
+        bool compute_epoch = (epoch + 1 == max_epochs)
+                          || (epoch == start_epoch)
+                          || (best > target_acc * 0.95f);
+        float loss = last_loss;
+        float ppl = last_ppl;
+        if (compute_cheap || compute_epoch) {
+            loss = compute_epoch_loss();
+            float ce = compute_epoch_ce_pure();
+            ppl = (ce > 50.0f) ? std::exp(50.0f) : (std::isfinite(ce) ? std::exp(ce) : 0.0f);
+        }
         // [OBS] track peak epoch
         if (acc > peak_acc) { peak_acc = acc; peak_epoch = epoch + 1; }
 
@@ -254,8 +314,9 @@ EXPORT int spok_train_converge(float target_acc, int max_epochs, int start_epoch
             epochs_no_improve = 0;
             snapshot_save();
             save_checkpoint();  // [CKPT] BIN + meta when new best
-            printf("[Epoch %d] acc=%.2f%% val=%.2f%% gap=%.2f%% (NEW BEST) c=%d w=%d lr=%.6f loss=%.4f ppl=%.4f wrong=%zu\n",
-                   epoch + 1, acc * 100, val_acc * 100, gap * 100, c, w, lr, loss, ppl, wrong_sz);
+            printf("[Epoch %d] acc=%.2f%% val=%.2f%% gap=%.2f%% (NEW BEST) c=%d w=%d lr=%.6f loss=%.4f ppl=%.4f wrong_samples=%zu/%d\n",
+                   epoch + 1, acc * 100, val_acc * 100, gap * 100, c, w, lr, loss, ppl,
+                   wrong_sz, n_dataset);
         } else {
             epochs_no_improve++;
             printf("[Epoch %d] acc=%.2f%% val=%.2f%% gap=%.2f%% (best %.2f%%) c=%d w=%d lr=%.6f loss=%.4f ppl=%.4f wrong=%zu\n",

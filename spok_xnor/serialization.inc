@@ -32,7 +32,7 @@ static bool load_core(const uint8_t* buf, size_t len) {
     if (!rd_u32(p, e, ver) || ver != BIN_VERSION_EFFECTIVE) return false;
     if (!rd_u32(p, e, vs) || !rd_u32(p, e, dm) || !rd_u32(p, e, nb)) return false;
     if ((int)dm != DIM || (int)nb != N_BLOCKS) return false;
-    if ((int)vs <= 0 || (int)vs > 500000) return false;       // sanity
+    if ((int)vs <= 0 || (int)vs > 2000000) return false;      // sanity (BPE: 4096, word: up to 2M)
     if (!rd_u32(p, e, vh) || vh != g_tokenizer.hash()) return false;
     if (!rd_u32(p, e, mtag) || mtag != MODERN_BIN_TAG) return false;
 
